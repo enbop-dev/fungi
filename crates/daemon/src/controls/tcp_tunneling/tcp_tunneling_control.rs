@@ -67,8 +67,7 @@ impl TcpTunnelingControl {
     pub async fn add_forwarding_rule(&self, rule: ForwardingRule) -> Result<String> {
         let rule_id = self.generate_forwarding_rule_id(&rule);
 
-        let mut rules = self.forwarding_rules.lock();
-        if rules.contains_key(&rule_id) {
+        if self.forwarding_rules.lock().contains_key(&rule_id) {
             bail!("Forwarding rule already exists: {}", rule_id);
         }
 
@@ -89,6 +88,17 @@ impl TcpTunnelingControl {
         let target_protocol = StreamProtocol::try_from_owned(target_protocol_name)
             .map_err(|e| anyhow::anyhow!("Invalid protocol: {}", e))?;
 
+        // A successful attach promises a listening socket, including on immediate reconnect.
+        let listener = tokio::net::TcpListener::bind(local_addr)
+            .await
+            .map_err(|source| super::port_forward::PortForwardError::BindLocal {
+                addr: local_addr,
+                source,
+            })?;
+        let mut rules = self.forwarding_rules.lock();
+        if rules.contains_key(&rule_id) {
+            bail!("Forwarding rule already exists: {}", rule_id);
+        }
         let swarm_control = self.swarm_control.clone();
 
         log::info!("Adding forwarding rule: {local_addr} -> {target_peer}/{target_protocol}");
@@ -99,7 +109,7 @@ impl TcpTunnelingControl {
         let task_handle = tokio::spawn(async move {
             super::forward_port_to_peer(
                 swarm_control,
-                local_addr,
+                listener,
                 target_peer,
                 target_protocol,
                 cancellation_token_clone,

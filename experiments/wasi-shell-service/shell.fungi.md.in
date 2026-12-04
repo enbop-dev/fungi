@@ -1,0 +1,18 @@
+---
+fungi: service/v1
+id: wasi-shell
+run:
+  provider: wasmtime
+  source:
+    file: ./http.wasm
+  mounts:
+    - from: $fungi.service.data
+      to: /work
+publish:
+  api:
+    tcp:
+      port: @PORT@
+---
+# WASI Shell Service
+
+The host runs its provisioned Brush worker and mounts this service's private appdata at /work.

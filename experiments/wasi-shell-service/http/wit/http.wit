@@ -1,0 +1,21 @@
+package fungi:shell-service;
+
+interface session {
+    record evaluation {
+        status: u8,
+        stdout: string,
+        stderr: string,
+        truncated: bool,
+    }
+    variant evaluation-error { busy, ended, script-failed(string) }
+    evaluate: func(script: string) -> result<evaluation, evaluation-error>;
+    cancel-foreground: func() -> bool;
+}
+
+world bridge { import session; }
+world entry {
+    include bridge;
+    import fungi:shell/tools;
+    import wasi:http/types@0.3.0;
+    export wasi:http/handler@0.3.0;
+}

@@ -1,0 +1,9 @@
+package fungi:shell;
+
+interface terminal { read-input: func(maximum: u32) -> list<u8>; }
+
+world session {
+    import terminal;
+    import tools;
+    export eval: async func(script: string) -> result<u8, string>;
+}

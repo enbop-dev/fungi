@@ -1,0 +1,75 @@
+--- a/src/extensions.rs
++++ b/src/extensions.rs
+@@ -90,6 +90,16 @@
+ ///   ([`ProcessGroup::Inherit`](crate::processes::ProcessGroup::Inherit)), not
+ ///   the first stage's.
+ pub trait ProcessLauncher: Clone + Default + Send + Sync + 'static {
++    /// Supplies a host pipe for a known consumer. The shell still resolves and
++    /// executes both commands, including all redirections and exit statuses.
++    fn pipeline_pipe(
++        &self,
++        _shell: &Shell<impl extensions::ShellExtensions>,
++        _consumer: &brush_parser::ast::Command,
++    ) -> std::io::Result<Option<(crate::openfiles::OpenFile, crate::openfiles::OpenFile)>> {
++        Ok(None)
++    }
++
+     /// Starts a process.
+     ///
+     /// The error starting it decides what the shell reports: one of kind
+--- a/src/openfiles.rs
++++ b/src/openfiles.rs
+@@ -13,7 +13,7 @@
+ ///
+ /// Types that implement this trait are expected to be cloneable via the
+ /// `clone_box` function.
+-pub trait Stream: std::io::Read + std::io::Write + Send + Sync {
++pub trait Stream: std::any::Any + std::io::Read + std::io::Write + Send + Sync {
+     /// Clones the stream into a boxed trait object.
+     fn clone_box(&self) -> Box<dyn Stream>;
+ 
+--- a/src/interp.rs
++++ b/src/interp.rs
+@@ -8,7 +8,7 @@
+ use crate::arithmetic::{self, ExpandAndEvaluate};
+ use crate::commands::{self, CommandArg};
+ use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
+-use crate::extensions::TaskSpawner as _;
++use crate::extensions::{ProcessLauncher as _, TaskSpawner as _};
+ use crate::openfiles::{OpenFile, OpenFiles};
+ use crate::results::{
+     ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
+@@ -497,10 +497,17 @@
+         pipe_readers.reserve_exact(pipeline_len - 1);
+         pipe_writers.reserve_exact(pipeline_len - 1);
+ 
+-        for _ in 0..(pipeline_len - 1) {
+-            let (reader, writer) = sys::pipes::pipe()?;
+-            pipe_readers.push(Some(reader.into()));
+-            pipe_writers.push(Some(writer.into()));
++        for consumer in pipeline.seq.iter().skip(1).rev() {
++            let pipe = shell.process_launcher().pipeline_pipe(shell, consumer)?;
++            let (reader, writer) = match pipe {
++                Some(pipe) => pipe,
++                None => {
++                    let (r, w) = sys::pipes::pipe()?;
++                    (r.into(), w.into())
++                }
++            };
++            pipe_readers.push(Some(reader));
++            pipe_writers.push(Some(writer));
+         }
+         // Push `None` to the readers; it will be popped off by the *first* command, which will
+         // mean that command gets its stdin from the execution parameters' current stdin.
+--- a/src/sys/wasm/pipes.rs
++++ b/src/sys/wasm/pipes.rs
+@@ -133,6 +133,9 @@
+         if state.readers == 0 {
+             return Err(std::io::ErrorKind::BrokenPipe.into());
+         }
++        if buf.len() > (64 * 1024usize).saturating_sub(state.buffer.len()) {
++            return Err(std::io::Error::other("buffered WASI pipe exceeds 64 KiB"));
++        }
+         state.buffer.extend(buf);
+         drop(state);
+         Ok(buf.len())

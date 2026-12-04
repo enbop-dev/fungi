@@ -1,0 +1,11 @@
+package fungi:shell;
+
+interface tools {
+    catalog: func() -> list<tuple<string, list<string>>>;
+    record outcome { code: u8, stdout: list<u8>, stderr: list<u8> }
+    start: func(program: string, args: list<string>) -> result<u32, string>;
+    write-input: func(job: u32, chunk: list<u8>) -> result<bool, string>;
+    wants-input: func(job: u32) -> bool;
+    abort: func(job: u32);
+    finish: func(job: u32) -> result<outcome, string>;
+}

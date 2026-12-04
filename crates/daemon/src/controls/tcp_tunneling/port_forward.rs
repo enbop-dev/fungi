@@ -1,10 +1,8 @@
 use fungi_swarm::SwarmControl;
 use libp2p::{PeerId, StreamProtocol};
-use parking_lot::Mutex;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use thiserror::Error;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
@@ -30,30 +28,17 @@ type Result<T> = std::result::Result<T, PortForwardError>;
 
 pub async fn forward_port_to_peer(
     swarm_control: SwarmControl,
-    local_addr: SocketAddr,
+    listener: tokio::net::TcpListener,
     target_peer: PeerId,
     target_protocol: StreamProtocol,
     cancellation_token: CancellationToken,
 ) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(local_addr)
-        .await
-        .map_err(|source| PortForwardError::BindLocal {
-            addr: local_addr,
-            source,
-        })?;
+    log::info!(
+        "Listening on {} for service access forwarding",
+        listener.local_addr()?
+    );
 
-    let actual_addr = listener
-        .local_addr()
-        .map_err(|source| PortForwardError::BindLocal {
-            addr: local_addr,
-            source,
-        })?;
-
-    log::info!("Listening on {actual_addr} for service access forwarding");
-
-    // Store active connection tasks for graceful shutdown
-    let active_tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-    let active_tasks_for_cleanup = active_tasks.clone();
+    let mut active_tasks = JoinSet::new();
 
     loop {
         tokio::select! {
@@ -65,7 +50,7 @@ pub async fn forward_port_to_peer(
                         let swarm_control = swarm_control.clone();
                         let target_protocol = target_protocol.clone();
 
-                        let task = tokio::spawn(async move {
+                        active_tasks.spawn(async move {
                             if let Err(e) = handle_tcp_connection(
                                 swarm_control,
                                 tcp_stream,
@@ -75,11 +60,6 @@ pub async fn forward_port_to_peer(
                                 log::error!("Failed to handle connection from {client_addr}: {e}");
                             }
                         });
-
-                        active_tasks.lock().push(task);
-
-                        // Clean up completed tasks
-                        active_tasks.lock().retain(|task| !task.is_finished());
                     }
                     Err(e) => {
                         log::error!("Failed to accept connection: {e}");
@@ -87,6 +67,7 @@ pub async fn forward_port_to_peer(
                     }
                 }
             }
+            _ = active_tasks.join_next(), if !active_tasks.is_empty() => {}
             _ = cancellation_token.cancelled() => {
                 log::info!("Received cancellation signal, shutting down port forwarder");
                 break;
@@ -94,12 +75,7 @@ pub async fn forward_port_to_peer(
         }
     }
 
-    // Cancel all active tasks
-    let tasks = std::mem::take(&mut *active_tasks_for_cleanup.lock());
-    for task in tasks {
-        task.abort();
-        let _ = task.await;
-    }
+    active_tasks.shutdown().await;
 
     log::debug!("Port forwarder stopped gracefully");
     Ok(())

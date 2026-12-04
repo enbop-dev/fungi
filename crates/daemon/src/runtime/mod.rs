@@ -3,6 +3,7 @@ mod helpers;
 mod manifest;
 mod model;
 mod providers;
+mod shell_runner;
 
 #[cfg(test)]
 mod tests;

@@ -203,6 +203,9 @@ pub(crate) fn build_wasmtime_command(
     fungi_home: &Path,
     state: &WasmtimeServiceState,
 ) -> Result<Command> {
+    if let Some(runner) = super::shell_runner::command(launcher_path, fungi_home, state)? {
+        return Ok(runner);
+    }
     let mut command = Command::new(launcher_path);
     command.kill_on_drop(true);
     command.arg("--fungi-dir");

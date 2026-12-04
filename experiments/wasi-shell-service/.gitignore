@@ -1,0 +1,5 @@
+/target
+/shell/target
+/http/target
+/__pycache__/
+/shell/vendor/

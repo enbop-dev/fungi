@@ -48,6 +48,60 @@ fn ensure_manifest_mount_dirs_creates_missing_host_paths() {
     assert!(mount_path.is_dir());
 }
 
+#[tokio::test]
+async fn shell_runner_requires_the_local_entry_and_private_service_workspace() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let paths = FungiPaths::from_fungi_home(&home);
+    let workspace = paths.service_appdata_dir("example");
+    let component = home.join("source.wasm");
+    fs::write(&component, b"entry").unwrap();
+    let mut manifest = parse_service_manifest_yaml(
+        &wasmtime_manifest_yaml("wasi-shell", &component, 12345),
+        &home,
+        &home,
+    )
+    .unwrap();
+    manifest.mounts = vec![ServiceMount {
+        host_path: workspace.clone(),
+        runtime_path: "work".into(),
+    }];
+    let mut state = super::helpers::build_wasmtime_state(
+        &home.join("runtime"),
+        &paths.service_artifacts_dir("example"),
+        &[paths.appdata_root()],
+        &manifest,
+        true,
+    )
+    .await
+    .unwrap();
+    let launcher = home.join("fungi");
+    let command =
+        |state: &WasmtimeServiceState| super::shell_runner::command(&launcher, &home, state);
+    assert!(command(&state).unwrap().is_none());
+    let bundle = home.join("shell-service");
+    fs::create_dir(&bundle).unwrap();
+    fs::write(bundle.join("http.wasm"), b"entry").unwrap();
+    let managed = command(&state).unwrap().unwrap();
+    assert_eq!(
+        Path::new(managed.as_std().get_program()),
+        home.join(format!(
+            "fungi-shell-worker{}",
+            std::env::consts::EXE_SUFFIX
+        ))
+    );
+    state.manifest.env.insert("EXAMPLE".into(), "value".into());
+    assert!(command(&state).is_err());
+    state.manifest.env.clear();
+    state.manifest.mounts[0].host_path = home.clone();
+    assert!(command(&state).is_err());
+    state.manifest.mounts[0].host_path = workspace;
+    fs::write(&state.staged_component_path, b"other").unwrap();
+    assert!(command(&state).is_err());
+    state.manifest.name = "ordinary-service".into();
+    assert!(command(&state).unwrap().is_none());
+}
+
 #[test]
 fn runtime_control_new_creates_services_root() {
     let temp_dir = TempDir::new().unwrap();
