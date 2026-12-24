@@ -5,16 +5,13 @@
 - Check the current branch and `git status`, and preserve unrelated changes.
 - Keep changes focused on the requested scope.
 - Do not commit, push, or open a pull request unless explicitly asked.
+- Update existing documentation when a durable contract, behavior, or contributor workflow changes; avoid task-specific records.
 
 ## Verification
 
-Run checks relevant to the changed code:
-
-```bash
-cargo fmt --all -- --check
-cargo build
-cargo test --all
-```
+- Before changing CLI, RPC, P2P, persisted-state, trust, or runtime lifecycle contracts, read `.agents/skills/fungi-boundary-change/SKILL.md`.
+- Before finishing substantive code, test, or build changes, read `.agents/skills/fungi-verify-change/SKILL.md`. For documentation-only changes, verify the changed content and references.
+- Seek fresh independent review for substantive changes when available, and complementary validation for high-risk changes when warranted. Resolve material findings and recheck affected areas; do not repeat review for minor observations.
 
 ## Commits
 
