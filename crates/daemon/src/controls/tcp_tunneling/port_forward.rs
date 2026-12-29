@@ -1,10 +1,8 @@
 use fungi_swarm::SwarmControl;
 use libp2p::{PeerId, StreamProtocol};
-use parking_lot::Mutex;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use thiserror::Error;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
@@ -51,56 +49,38 @@ pub async fn forward_port_to_peer(
 
     log::info!("Listening on {actual_addr} for service access forwarding");
 
-    // Store active connection tasks for graceful shutdown
-    let active_tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-    let active_tasks_for_cleanup = active_tasks.clone();
-
+    // Removing a rule can abort this loop. Dropping the set aborts its connections too.
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            accept_result = listener.accept() => {
-                match accept_result {
-                    Ok((tcp_stream, client_addr)) => {
-                        log::debug!("Accepted connection from {client_addr}");
-
-                        let swarm_control = swarm_control.clone();
-                        let target_protocol = target_protocol.clone();
-
-                        let task = tokio::spawn(async move {
-                            if let Err(e) = handle_tcp_connection(
-                                swarm_control,
-                                tcp_stream,
-                                target_peer,
-                                target_protocol,
-                            ).await {
-                                log::error!("Failed to handle connection from {client_addr}: {e}");
-                            }
-                        });
-
-                        active_tasks.lock().push(task);
-
-                        // Clean up completed tasks
-                        active_tasks.lock().retain(|task| !task.is_finished());
-                    }
+            biased;
+            _ = cancellation_token.cancelled() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            accepted = listener.accept() => {
+                let (tcp_stream, client_addr) = match accepted {
+                    Ok(accepted) => accepted,
                     Err(e) => {
                         log::error!("Failed to accept connection: {e}");
                         continue;
                     }
-                }
-            }
-            _ = cancellation_token.cancelled() => {
-                log::info!("Received cancellation signal, shutting down port forwarder");
-                break;
+                };
+                log::debug!("Accepted connection from {client_addr}");
+                let connection = handle_tcp_connection(
+                    swarm_control.clone(),
+                    tcp_stream,
+                    target_peer,
+                    target_protocol.clone(),
+                );
+                let token = cancellation_token.clone();
+                connections.spawn(async move {
+                    if let Some(Err(e)) = token.run_until_cancelled(connection).await {
+                        log::error!("Failed to handle connection from {client_addr}: {e}");
+                    }
+                });
             }
         }
     }
-
-    // Cancel all active tasks
-    let tasks = std::mem::take(&mut *active_tasks_for_cleanup.lock());
-    for task in tasks {
-        task.abort();
-        let _ = task.await;
-    }
-
+    connections.shutdown().await;
     log::debug!("Port forwarder stopped gracefully");
     Ok(())
 }
