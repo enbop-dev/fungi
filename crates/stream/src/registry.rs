@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use futures::channel::mpsc;
+use futures::{channel::mpsc, lock::Mutex as AsyncMutex};
 use libp2p_swarm::{ConnectionId, StreamProtocol};
 use parking_lot::{Mutex, MutexGuard};
 
@@ -17,7 +17,7 @@ use crate::{
 pub(crate) struct Registry {
     global_allow_policy: GlobalAllowPolicy,
     listeners: HashMap<StreamProtocol, ListenerRegistration>,
-    connections: HashMap<ConnectionId, ConnectionEntry>,
+    connections: HashMap<ConnectionId, OutboundSender>,
 }
 
 pub(crate) struct ListenerRegistration {
@@ -27,9 +27,10 @@ pub(crate) struct ListenerRegistration {
     pub(crate) sender: mpsc::Sender<IncomingStream>,
 }
 
-pub(crate) struct ConnectionEntry {
-    pub(crate) outbound_sender: mpsc::Sender<OpenRequest>,
-}
+// futures mpsc reserves a slot for each sender, even on a zero-capacity
+// channel. Share one sender so cancelled opens cannot build an unbounded
+// queue behind a pending negotiation.
+type OutboundSender = Arc<AsyncMutex<mpsc::Sender<OpenRequest>>>;
 
 impl Registry {
     pub(crate) fn lock(registry: &Arc<Mutex<Registry>>) -> MutexGuard<'_, Registry> {
@@ -124,17 +125,12 @@ impl Registry {
     ) -> mpsc::Receiver<OpenRequest> {
         let (outbound_sender, receiver) = mpsc::channel(0);
         self.connections
-            .insert(connection_id, ConnectionEntry { outbound_sender });
+            .insert(connection_id, Arc::new(AsyncMutex::new(outbound_sender)));
         receiver
     }
 
-    pub(crate) fn outbound_sender(
-        &self,
-        connection_id: ConnectionId,
-    ) -> Option<mpsc::Sender<OpenRequest>> {
-        self.connections
-            .get(&connection_id)
-            .map(|entry| entry.outbound_sender.clone())
+    pub(crate) fn outbound_sender(&self, connection_id: ConnectionId) -> Option<OutboundSender> {
+        self.connections.get(&connection_id).cloned()
     }
 
     pub(crate) fn on_connection_closed(&mut self, connection_id: ConnectionId) {

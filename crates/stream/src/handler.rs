@@ -62,9 +62,8 @@ impl ConnectionHandler for Handler {
     type OutboundOpenInfo = ();
 
     fn listen_protocol(&self) -> swarm::SubstreamProtocol<Self::InboundProtocol> {
-        // Listener registrations are expected to be established during startup and stay stable
-        // while the process is running. We still snapshot here so closed listener channels stop
-        // being advertised, but fungi does not rely on hot-swapping protocol registrations.
+        // Snapshot live registrations for each negotiation. Application
+        // endpoints can be added or removed on an existing connection.
         swarm::SubstreamProtocol::new(
             InboundStreamUpgrade::new(
                 self.remote,
@@ -85,6 +84,10 @@ impl ConnectionHandler for Handler {
         }
 
         match self.receiver.poll_next_unpin(cx) {
+            Poll::Ready(Some(request)) if request.response.is_canceled() => {
+                // A timed-out caller no longer needs a remote substream.
+                cx.waker().wake_by_ref();
+            }
             Poll::Ready(Some(request)) => {
                 self.pending_upgrade = Some((request.protocol.clone(), request.response));
                 return Poll::Ready(swarm::ConnectionHandlerEvent::OutboundSubstreamRequest {

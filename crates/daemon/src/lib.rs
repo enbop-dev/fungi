@@ -1,4 +1,5 @@
 mod api;
+pub mod app_stream;
 mod connectivity;
 mod control;
 mod controls;

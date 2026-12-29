@@ -49,6 +49,32 @@ cargo build --bin fungi
 cargo run --package fungi-tests --bin test-relay-config-cli
 ```
 
+## Application streams
+
+The example runs two temporary, mutually trusted daemons and exchanges bytes
+over a named endpoint. The tests also cover explicit peer IDs, ambiguous names,
+denial on a live connection, revocation, cancellation, concurrent I/O and the
+existing TCP service path.
+
+```bash
+cargo run --locked -p fungi-daemon --example app_stream
+cargo test --locked -p fungi-daemon --test app_stream --test tcp_forwarding
+```
+
+These commands use ephemeral identities and loopback dial addresses. The daemon
+also starts its usual listeners and mDNS. For network isolation on Linux, build
+first, then run in a fresh network namespace with only loopback enabled.
+
+```bash
+cargo build --locked -p fungi-daemon --example app_stream
+cargo test --locked -p fungi-daemon --test app_stream --test tcp_forwarding --no-run
+unshare -Urn sh -ec '
+  ip link set lo up
+  cargo run --offline --locked -p fungi-daemon --example app_stream
+  cargo test --offline --locked -p fungi-daemon --test app_stream --test tcp_forwarding
+'
+```
+
 ## Local CLI lab
 
 `fungi-lab` creates and operates a local relay + A/B daemon environment. Source

@@ -15,6 +15,7 @@ pub const FUNGI_SERVICE_CONTROL_PROTOCOL: StreamProtocol =
     StreamProtocol::new("/fungi/service-control/0.1.0");
 
 pub const FUNGI_TUNNEL_PROTOCOL: &str = "/fungi/tunnel/0.1.0";
+pub const FUNGI_APP_STREAM_PREFIX: &str = "/fungi/app-stream/";
 pub const FUNGI_SERVICE_PORT_PROTOCOL_PREFIX: &str = "/fungi/service-port";
 
 pub fn service_port_protocol(service_id: &str, port_name: &str) -> String {

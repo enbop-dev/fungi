@@ -54,13 +54,15 @@ impl Control {
     ) -> Result<Stream, OpenStreamError> {
         // Stream opening is connection-scoped on purpose. Connection selection lives in
         // fungi-swarm so this crate stays focused on stream negotiation and authorization.
-        let mut outbound_sender = Registry::lock(&self.registry)
+        let outbound_sender = Registry::lock(&self.registry)
             .outbound_sender(connection_id)
             .ok_or(OpenStreamError::ConnectionNotFound(connection_id))?;
 
         let (response_sender, response_receiver) = oneshot::channel();
 
         outbound_sender
+            .lock()
+            .await
             .send(OpenRequest {
                 protocol,
                 response: response_sender,

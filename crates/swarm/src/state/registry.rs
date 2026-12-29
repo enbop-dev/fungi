@@ -408,6 +408,16 @@ impl State {
         connection_id: ConnectionId,
         protocol: StreamProtocol,
     ) -> StreamObservationHandle {
+        self.track_stream_opened(peer_id, connection_id, protocol)
+    }
+
+    /// Keep either direction visible to connection governance for the handle's lifetime.
+    pub fn track_stream_opened(
+        &self,
+        peer_id: PeerId,
+        connection_id: ConnectionId,
+        protocol: StreamProtocol,
+    ) -> StreamObservationHandle {
         let stream_id: u64 = self.next_stream_id.fetch_add(1, Ordering::Relaxed) + 1;
 
         let mut stream_state = self.stream_state.lock();

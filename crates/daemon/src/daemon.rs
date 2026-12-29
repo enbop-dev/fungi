@@ -224,6 +224,7 @@ impl FungiDaemon {
 
 impl Drop for FungiDaemon {
     fn drop(&mut self) {
+        self.control.inbound_access().app_sessions().shutdown();
         abort_task(&self.swarm_task);
         abort_task(&self.direct_address_cache_manager_task);
     }

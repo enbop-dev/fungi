@@ -5,7 +5,10 @@ use fungi_config::trusted_devices::TrustedDevicesConfig;
 use libp2p::PeerId;
 use parking_lot::{Mutex, RwLock};
 
+use crate::app_stream::Sessions;
+
 struct InboundAccessPolicyInner {
+    sessions: Sessions,
     trusted_peers: Arc<Mutex<TrustedDevicesConfig>>,
     incoming_allow_list: Arc<RwLock<HashSet<PeerId>>>,
 }
@@ -26,6 +29,7 @@ impl InboundAccessPolicy {
     ) -> Self {
         Self {
             inner: Arc::new(InboundAccessPolicyInner {
+                sessions: Sessions::default(),
                 trusted_peers: Arc::new(Mutex::new(trusted_peers)),
                 incoming_allow_list,
             }),
@@ -35,7 +39,6 @@ impl InboundAccessPolicy {
     pub fn authorize(&self, peer_id: PeerId) -> Result<()> {
         let mut trusted_peers = self.inner.trusted_peers.lock();
         *trusted_peers = trusted_peers.add_trusted_device(&peer_id)?;
-        drop(trusted_peers);
         self.inner.incoming_allow_list.write().insert(peer_id);
         Ok(())
     }
@@ -43,9 +46,14 @@ impl InboundAccessPolicy {
     pub fn revoke(&self, peer_id: PeerId) -> Result<()> {
         let mut trusted_peers = self.inner.trusted_peers.lock();
         *trusted_peers = trusted_peers.remove_trusted_device(&peer_id)?;
-        drop(trusted_peers);
         self.inner.incoming_allow_list.write().remove(&peer_id);
+        drop(trusted_peers);
+        self.inner.sessions.revoke(peer_id, None);
         Ok(())
+    }
+
+    pub(crate) fn app_sessions(&self) -> &Sessions {
+        &self.inner.sessions
     }
 
     pub fn is_authorized(&self, peer_id: PeerId) -> bool {

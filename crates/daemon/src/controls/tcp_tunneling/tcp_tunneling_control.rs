@@ -3,7 +3,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use anyhow::{Result, bail};
 use fungi_config::tcp_tunneling::{ForwardingRule, ListeningRule, TcpTunneling};
 use fungi_swarm::SwarmControl;
-use fungi_util::protocols::FUNGI_TUNNEL_PROTOCOL;
+use fungi_util::protocols::{FUNGI_APP_STREAM_PREFIX, FUNGI_TUNNEL_PROTOCOL};
 use libp2p::{PeerId, StreamProtocol};
 use parking_lot::Mutex;
 use tokio::task::JoinHandle;
@@ -86,8 +86,7 @@ impl TcpTunnelingControl {
             (None, Some(remote_port)) => format!("{FUNGI_TUNNEL_PROTOCOL}/{remote_port}"),
             (None, None) => bail!("Forwarding rule requires a remote protocol or remote port"),
         };
-        let target_protocol = StreamProtocol::try_from_owned(target_protocol_name)
-            .map_err(|e| anyhow::anyhow!("Invalid protocol: {}", e))?;
+        let target_protocol = tunnel_protocol(target_protocol_name)?;
 
         let swarm_control = self.swarm_control.clone();
 
@@ -269,12 +268,18 @@ impl TcpTunnelingControl {
 }
 
 fn listening_protocol(rule: &ListeningRule) -> Result<StreamProtocol> {
-    StreamProtocol::try_from_owned(
+    tunnel_protocol(
         rule.protocol
             .clone()
             .unwrap_or_else(|| format!("{}/{}", FUNGI_TUNNEL_PROTOCOL, rule.port)),
     )
-    .map_err(|e| anyhow::anyhow!("Invalid protocol: {}", e))
+}
+
+fn tunnel_protocol(name: String) -> Result<StreamProtocol> {
+    if name.starts_with(FUNGI_APP_STREAM_PREFIX) {
+        bail!("Application stream protocols cannot be used for TCP tunneling");
+    }
+    StreamProtocol::try_from_owned(name).map_err(|e| anyhow::anyhow!("Invalid protocol: {}", e))
 }
 
 fn sanitize_rule_component(value: &str) -> String {
@@ -288,4 +293,16 @@ fn sanitize_rule_component(value: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_protocol_excludes_application_streams() {
+        assert!(tunnel_protocol("/fungi/app-stream/0.1.0/echo".into()).is_err());
+        assert!(tunnel_protocol("/custom/echo".into()).is_ok());
+        assert!(tunnel_protocol(format!("{FUNGI_TUNNEL_PROTOCOL}/80")).is_ok());
+    }
 }

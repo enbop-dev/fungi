@@ -300,3 +300,30 @@ async fn allow_all_behaviour_accepts_inbound_without_explicit_peer_allow_list() 
 
     listener.await.unwrap();
 }
+
+#[tokio::test]
+async fn cancelled_opens_do_not_queue_negotiations() {
+    use crate::{Control, handler::Handler, policy::GlobalAllowPolicy, registry::Registry};
+    use libp2p_swarm::ConnectionHandler;
+    use parking_lot::Mutex;
+    use std::task::Context;
+
+    let id = ConnectionId::new_unchecked(1);
+    let registry = Arc::new(Mutex::new(Registry::new(GlobalAllowPolicy::allow_all())));
+    let receiver = registry.lock().attach_connection(id);
+    let mut control = Control::new(registry.clone());
+    let mut handler = Handler::new(PeerId::random(), id, registry, receiver);
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+
+    for _ in 0..100 {
+        let open = control.open_stream_by_id(id, PROTOCOL);
+        futures::pin_mut!(open);
+        assert!(futures::poll!(open).is_pending());
+    }
+    // At most one abandoned request, skipped without a substream request.
+    assert!(handler.poll(&mut cx).is_pending());
+    let live = control.open_stream_by_id(id, PROTOCOL);
+    futures::pin_mut!(live);
+    assert!(futures::poll!(live.as_mut()).is_pending());
+    assert!(handler.poll(&mut cx).is_ready());
+}

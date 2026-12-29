@@ -112,8 +112,21 @@ impl SwarmControl {
         &self,
         protocol: StreamProtocol,
     ) -> std::result::Result<fungi_stream::IncomingStreams, fungi_stream::AlreadyRegistered> {
-        let mut stream_control = self.stream_control.clone();
-        stream_control.listen(protocol)
+        self.accept_incoming_streams_with_allow_list(
+            protocol,
+            fungi_stream::ProtocolAllowList::inherit_global(),
+        )
+    }
+
+    /// A protocol may narrow the swarm's inbound trust policy.
+    pub fn accept_incoming_streams_with_allow_list(
+        &self,
+        protocol: StreamProtocol,
+        allow_list: fungi_stream::ProtocolAllowList,
+    ) -> std::result::Result<fungi_stream::IncomingStreams, fungi_stream::AlreadyRegistered> {
+        self.stream_control
+            .clone()
+            .listen_with_allow_list(protocol, allow_list)
     }
 
     pub fn stop_accepting_incoming_streams(&self, protocol: &StreamProtocol) -> bool {
