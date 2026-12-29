@@ -84,7 +84,7 @@ pub(crate) fn ensure_services_root_exists(fungi_home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_allowed_host_paths(
+pub(super) fn validate_allowed_host_paths(
     manifest: &ServiceManifest,
     allowed_host_paths: &[PathBuf],
 ) -> Result<()> {

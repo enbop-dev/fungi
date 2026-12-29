@@ -114,7 +114,26 @@ async fn failed_task_publication_stops_worker_and_only_removes_new_listeners() -
     let rules = tcp.get_listening_rules();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].0, existing);
+    // The live daemon cannot discard other workers or re-enter the operation lock.
+    let failure = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.grant_task(&request, home, tcp),
+    )
+    .await?;
+    assert!(failure.unwrap_err().to_string().contains("already exists"));
+    assert_eq!(runtime.task_status()?, "inactive");
+    assert_eq!(tcp.get_listening_rules().len(), 1);
     tcp.remove_listening_rule(&existing)?;
+
+    runtime.grant_task(&request, home, tcp).await?;
+    // A delayed ordinary stop from the previous instance cannot own this launch.
+    crate::service_endpoints::sync_service_endpoint_listeners_by_name(
+        &runtime, tcp, "worker", false,
+    )
+    .await?;
+    assert_eq!(tcp.get_listening_rules().len(), 2);
+    runtime.shutdown_task_worker().await?;
+    assert!(tcp.get_listening_rules().is_empty());
     Ok(())
 }
 
@@ -249,5 +268,39 @@ async fn unresponsive_worker_is_killed_after_the_stop_deadline() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), runtime.stop_by_name("worker")).await??;
     wait_reaped(pid).await?;
     assert!(!runtime.inspect_by_name("worker").await?.status.is_running());
+    Ok(())
+}
+
+#[tokio::test]
+async fn online_grant_rechecks_current_mount_policy() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let (runtime, _) = stage(home).await?;
+    let files = tempfile::tempdir()?;
+    let mut manifest = runtime.get_service_manifest("worker").unwrap();
+    manifest.mounts.push(crate::ServiceMount {
+        host_path: files.path().into(),
+        runtime_path: "/input".into(),
+    });
+    runtime.update_allowed_host_paths(vec![files.path().into()]);
+    runtime.apply(&manifest).await?;
+    let store = home.join("services");
+    let id = ServiceStateStore::load(store.clone())?.local_service_id("worker")?;
+    let yaml = fs::read(store.join(&id).join("service.yaml"))?;
+    let request = format!(
+        "{id}:{:x}:{:x}",
+        Sha256::digest(yaml),
+        Sha256::digest(b"component")
+    );
+    let node = TestDaemonBuilder::new().build().await?;
+    let tcp = node.daemon().services().tcp_tunneling();
+    runtime.update_allowed_host_paths(vec![]);
+    let error = runtime.grant_task(&request, home, tcp).await.unwrap_err();
+    assert!(
+        error.to_string().contains("outside allowed roots"),
+        "{error:#}"
+    );
+    assert_eq!(runtime.task_status()?, "inactive");
+    assert!(tcp.get_listening_rules().is_empty());
     Ok(())
 }

@@ -219,6 +219,11 @@ impl ServiceStateStore {
         self.state.values().cloned().collect()
     }
 
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(crate) fn service_by_id(&self, id: &str) -> Option<PersistedService> {
+        self.state.get(id).cloned()
+    }
+
     pub fn persisted_service(&self, service_name: &str) -> Option<PersistedService> {
         let local_service_id = self.name_index.get(service_name)?;
         self.state.get(local_service_id).cloned()

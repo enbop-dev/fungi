@@ -360,7 +360,52 @@ publish:
     denied(&a, "echo@b");
     host.stop_gracefully();
 
+    // Only a daemon explicitly listening for owner commands can accept an
+    // online approval. Keep the node alive across revocation and reapproval.
+    let status = ["daemon", "tasks", "status"];
+    let approve = ["daemon", "tasks", "grant", &current];
+    let revoke = ["daemon", "tasks", "revoke"];
+    assert!(!run_cli_result(&a, status, "").status.success());
+    let host = start_daemon_with_args(&b, &["--task-control"]);
+    assert_eq!(wait_peer_id(&b), peer);
+    let inactive = || assert_eq!(run_cli(&b, status).stdout.trim(), "inactive");
+    inactive();
+    assert!(
+        !run_cli_result(&b, ["daemon", "tasks", "grant", &grant], "")
+            .status
+            .success()
+    );
+    denied(&a, "echo@b");
+    let active = format!(r#"active service="echo" id="{id}" child-preopens=none"#);
+    for _ in 0..2 {
+        let before = logs(&b, "echo").matches("task echo ready").count();
+        assert_eq!(run_cli(&b, approve).stdout.trim(), active);
+        assert_eq!(run_cli(&b, status).stdout.trim(), active);
+        assert!(!run_cli_result(&b, approve, "").status.success());
+        wait_for("online launch with isolated children", || {
+            logs(&b, "echo").matches("task echo ready").count() > before
+        });
+        run_cli(&a, ["service", "start", "echo@b"]);
+        stopped();
+        let address = forward("echo@b");
+        let stream = echo(&address);
+        assert_eq!(run_cli(&b, revoke).stdout.trim(), "inactive");
+        closed(stream);
+        check_unpublished(port, &address);
+        inactive();
+        denied(&a, "echo@b");
+        denied(&b, "echo");
+    }
+    run_cli(&b, approve);
+    host.stop_gracefully();
+    let host = start_daemon_with_args(&b, &["--task-control"]);
+    assert_eq!(wait_peer_id(&b), peer);
+    inactive();
+    denied(&b, "echo");
     fs::copy(&child, &staged).unwrap();
+    assert!(!run_cli_result(&b, approve, "").status.success());
+    inactive();
+    host.stop_gracefully();
     reject(&current, "staged component");
 
     // Matching hashes alone cannot enable tasks on an undeclared service.

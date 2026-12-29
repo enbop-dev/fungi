@@ -100,7 +100,7 @@ permissions:
 ```
 
 This declaration alone does not authorize a launch. Apply the Wasmtime
-service and leave it stopped. Shut down its daemon.
+service and leave it stopped. For the startup flag, shut down its daemon.
 In the node's `services/<local-id>/` directory, check the instance in
 `service.yaml` and confirm that `state.json` has the same ID and desired
 state `stopped`. Inspect the saved manifest, including environment, arguments,
@@ -119,7 +119,7 @@ daemon invocation. This choice belongs to the local operator. It is not
 a manifest field or a guest argument. It applies only to that launch.
 Include it on each new approval to keep child filesystems isolated.
 
-Granting tasks requires restarting the entire node. An invalid grant can
+Using this startup flag requires restarting the entire node. An invalid grant can
 prevent daemon startup. Each invocation authorizes just one service for one
 launch. Starting the daemon again with the flag creates a fresh grant.
 Run it manually and keep it out of restart scripts and permanent configuration.
@@ -145,6 +145,43 @@ even when a peer repeats start on the live instance. Stop, replacement, exit
 or daemon shutdown ends this launch. A subsequent ordinary start has no
 grant. A peer trusted for service control retains its existing management
 rights, including stop and replace.
+
+### Local control while running
+
+Alternatively, start the node once with an owner control socket. Use a
+dedicated Linux account, an absolute node directory it owns (mode 0700
+recommended, no group or other write access), and trusted local storage.
+The socket is absent by default. The flag conflicts with `--start-with-tasks`.
+
+```sh
+target/debug/fungi --fungi-dir "$node" daemon --task-control
+```
+
+In another terminal, apply the service and review the exact same three
+inputs as above. Each `grant` starts one worker and always disables child
+preopens. The parent keeps its mounts, including write permissions.
+
+```sh
+owner() { target/debug/fungi --fungi-dir "$node" daemon tasks "$@"; }
+owner status
+owner grant "$local_id:$manifest_sha256:$component_sha256"
+owner status
+owner revoke
+```
+
+Only one grant can be active. Status reports `inactive`, `active` or
+`stopping` for the worker. Check application readiness separately. Revocation
+stops the current worker, including its tasks, without restarting the node.
+Normal stop, replacement, exit or daemon shutdown also consumes the grant.
+Each new launch needs an explicit grant. The socket has no saved approvals.
+If a command loses its reply, check status before retrying.
+
+This control uses a Linux abstract Unix socket. Both ends check the peer's
+kernel credentials against the effective UID. **Every process under that
+account is trusted**. Do not expose the socket through a proxy. The daemon
+must be polling `FungiDaemon::wait` for commands to run. Its network RPC
+and peer interfaces cannot grant tasks. This does not authenticate local
+TCP clients of the service or restrict existing peer management rights.
 
 The [loopback example](examples/parent/src/bin/task-echo.rs) reads `PORT` and
 runs only `/demo/task-example-child.wasm`. It accepts one connection at a time

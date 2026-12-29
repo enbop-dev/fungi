@@ -39,6 +39,8 @@ use crate::{
 /// Shared application APIs live in [`FungiControl`]; this non-cloneable root retains the unique
 /// background tasks and aborts them when dropped.
 pub struct FungiDaemon {
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    task_control: Option<crate::task_control::TaskControl>,
     control: FungiControl,
     swarm_task: Option<JoinHandle<()>>,
     direct_address_cache_manager_task: Option<JoinHandle<()>>,
@@ -112,6 +114,20 @@ impl FungiDaemon {
         trusted_devices_config: TrustedDevicesConfig,
         direct_address_cache: DirectAddressCache,
     ) -> Result<Self> {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let task_control = if _args.task_control {
+            anyhow::ensure!(
+                _args.start_with_tasks.is_none(),
+                "conflicting task launch modes"
+            );
+            let home = config
+                .config_file_path()
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            Some(crate::task_control::TaskControl::bind(home)?)
+        } else {
+            None
+        };
         let launcher = ServiceLauncher {
             executable: env::current_exe()
                 .map_err(|e| anyhow::anyhow!("Failed to resolve current executable: {e}"))?,
@@ -120,7 +136,7 @@ impl FungiDaemon {
             #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
             no_task_preopens: _args.no_task_preopens,
         };
-        Self::start_node(
+        let daemon = Self::start_node(
             launcher,
             config,
             keypair,
@@ -128,7 +144,14 @@ impl FungiDaemon {
             trusted_devices_config,
             direct_address_cache,
         )
-        .await
+        .await?;
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let daemon = {
+            let mut daemon = daemon;
+            daemon.task_control = task_control;
+            daemon
+        };
+        Ok(daemon)
     }
 
     async fn start_node(
@@ -199,6 +222,8 @@ impl FungiDaemon {
         };
         let manager = control.connectivity().spawn_direct_address_cache_manager();
         Ok(Self {
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            task_control: None,
             control,
             swarm_task: starting.0.take(),
             direct_address_cache_manager_task: Some(manager),
@@ -319,9 +344,18 @@ impl FungiDaemon {
     }
 
     pub async fn wait(&mut self) -> Result<()> {
-        let result = await_task_once(&mut self.swarm_task)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("swarm task has already been joined"))?;
+        let wait = await_task_once(&mut self.swarm_task);
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let result = match &self.task_control {
+            Some(owner) => tokio::select! {
+                result = owner.serve(self.control.services()) => return result,
+                done = wait => done,
+            },
+            None => wait.await,
+        };
+        #[cfg(not(all(target_os = "linux", feature = "experimental-service-tasks")))]
+        let result = wait.await;
+        let result = result.ok_or_else(|| anyhow::anyhow!("swarm task has already been joined"))?;
         match result {
             Ok(()) => bail!("swarm task stopped unexpectedly"),
             Err(error) => Err(anyhow::anyhow!("swarm task failed: {error}")),
@@ -385,7 +419,6 @@ async fn publish_task_service(
 ) -> Result<()> {
     let result =
         crate::service_endpoints::bind_task_listeners(runtime, services.tcp_tunneling(), name)
-            .await
             .and_then(|()| services.service_control().start());
     if let Err(error) = result {
         if let Err(cleanup) = runtime.stop_by_name(name).await {

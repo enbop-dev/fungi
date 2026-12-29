@@ -234,6 +234,13 @@ mod tests {
 
     use super::*;
 
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[test]
+    fn task_status_keeps_identity_for_long_escaped_names() {
+        let status = worker_status("active", &"\"".repeat(250), "svc_123".as_ref(), "none");
+        assert_eq!(status, r#"active id="svc_123" child-preopens=none"#);
+    }
+
     struct CountingReader {
         inner: Cursor<Vec<u8>>,
         bytes_read: usize,
@@ -381,6 +388,15 @@ fn read_tail_text_bounded<R: Read + Seek>(
     Ok(bounded)
 }
 
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+fn worker_status(status: &str, name: &str, id: &std::ffi::OsStr, scope: &str) -> String {
+    // The local ID is an ASCII directory name. Bound the optional display
+    // field after escaping so JSON encoding fits the control frame as well.
+    let display = format!(" service={name:?}");
+    let display = if display.len() <= 256 { &display } else { "" };
+    format!("{status}{display} id={id:?} child-preopens={scope}")
+}
+
 fn with_default_mount_roots(fungi_home: &Path, mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.extend(fungi_config::runtime::Runtime::default_allowed_host_paths(
         fungi_home,
@@ -397,7 +413,7 @@ impl WasmtimeRuntimeProvider {
     }
 
     pub async fn start(&self, handle: &str) -> Result<()> {
-        self.start_process(handle, None).map(|_| ())
+        self.start_process(handle).map(|_| ())
     }
 
     #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
@@ -407,7 +423,7 @@ impl WasmtimeRuntimeProvider {
         }
     }
 
-    // A single daemon invocation can approve at most one launch. Identify it
+    // A daemon can have at most one live task launch. Identify it
     // by the live grant, never by a name that a replacement might reuse.
     #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
     pub(super) fn take_task_worker(&self) -> Option<ServiceProcess> {
@@ -444,13 +460,71 @@ impl WasmtimeRuntimeProvider {
         Ok(())
     }
 
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) fn task_status(&self) -> Result<Option<String>> {
+        let mut services = self.services.lock();
+        for state in services.values_mut() {
+            if state.child.as_ref().is_some_and(|p| p.tasks.is_some()) {
+                refresh_child_state(state)?;
+                if let Some(process) = &state.child {
+                    let status = if process.was_stopped() {
+                        "stopping"
+                    } else {
+                        "active"
+                    };
+                    let id = state.service_dir.file_name().context("missing local ID")?;
+                    let scope = if process.tasks.as_ref().is_some_and(|t| t.no_task_preopens) {
+                        "none"
+                    } else {
+                        "inherited"
+                    };
+                    return Ok(Some(worker_status(status, &state.manifest.name, id, scope)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) fn start_reviewed(
+        &self,
+        manifest: &ServiceManifest,
+        launch: TaskLaunch,
+    ) -> Result<()> {
+        // Hold the current mount policy through spawn. Never transfer approval
+        // to a different definition, even after a failed replacement.
+        let roots = self.allowed_host_paths.lock();
+        super::helpers::validate_allowed_host_paths(manifest, &roots)?;
+        let mut services = self.services.lock();
+        anyhow::ensure!(
+            !services
+                .values()
+                .any(|s| s.child.as_ref().is_some_and(|p| p.tasks.is_some())),
+            "revoke the active task service before granting another launch"
+        );
+        let state = services
+            .get_mut(&manifest.name)
+            .context("missing task service")?;
+        anyhow::ensure!(&state.manifest == manifest, "task definition changed");
+        self.spawn_process(state, Some(launch))?;
+        Ok(())
+    }
+
     /// Returns true for a one-shot process whose desired state must stay stopped.
-    pub(super) fn start_process(&self, handle: &str, tasks: Option<TaskLaunch>) -> Result<bool> {
+    pub(super) fn start_process(&self, handle: &str) -> Result<bool> {
         let mut services = self.services.lock();
         let state = services
             .get_mut(handle)
             .ok_or_else(|| anyhow::anyhow!("wasmtime service not found: {handle}"))?;
 
+        self.spawn_process(state, None)
+    }
+
+    fn spawn_process(
+        &self,
+        state: &mut WasmtimeServiceState,
+        tasks: Option<TaskLaunch>,
+    ) -> Result<bool> {
         refresh_child_state(state)?;
         if let Some(process) = &state.child {
             if tasks.is_some() {
@@ -495,7 +569,7 @@ impl WasmtimeRuntimeProvider {
         let once = tasks.is_some();
         #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
         let monitor = once
-            .then(|| self.watch_task_exit(handle.to_owned(), &child))
+            .then(|| self.watch_task_exit(state.manifest.name.clone(), &child))
             .transpose()?;
         state.child = Some(ServiceProcess {
             child,

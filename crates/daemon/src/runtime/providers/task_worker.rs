@@ -74,6 +74,14 @@ impl WasmtimeRuntimeProvider {
             reaped,
         };
         let stop = monitor.stop.clone();
+        // Inspect can reap this child and a new grant can reuse its name
+        // before this watcher gets polled again.
+        let identity = monitor.reaped.clone();
+        let same_launch = move |p: &ServiceProcess| {
+            p.monitor
+                .as_ref()
+                .is_some_and(|m| m.reaped.same_channel(&identity))
+        };
         tokio::spawn(async move {
             let exited = tokio::select! {
                 result = exit.readable() => result,
@@ -86,7 +94,7 @@ impl WasmtimeRuntimeProvider {
                         // that support pidfd_open but block pidfd_send_signal.
                         if let Some(services) = weak.upgrade()
                             && let Some(process) = services.lock().get_mut(&name).and_then(|s| s.child.as_mut())
-                            && process.was_stopped()
+                            && same_launch(process)
                             && let Err(error) = process.child.start_kill()
                         {
                             log::warn!("Failed to kill task service: {error}");
@@ -102,7 +110,7 @@ impl WasmtimeRuntimeProvider {
             }
             if let Some(services) = weak.upgrade()
                 && let Some(state) = services.lock().get_mut(&name)
-                && state.child.as_ref().is_some_and(|p| p.tasks.is_some())
+                && state.child.as_ref().is_some_and(same_launch)
                 && let Err(error) = refresh_child_state(state)
             {
                 log::warn!("Failed to reap task service: {error}");

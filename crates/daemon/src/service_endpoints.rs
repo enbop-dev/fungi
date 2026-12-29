@@ -97,7 +97,7 @@ pub(crate) async fn sync_service_endpoint_listeners_for_manifest(
 }
 
 #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-pub(crate) async fn bind_task_listeners(
+pub(crate) fn bind_task_listeners(
     runtime: &RuntimeControl,
     tcp: &TcpTunnelingControl,
     name: &str,
@@ -111,7 +111,7 @@ pub(crate) async fn bind_task_listeners(
     impl Drop for Listeners {
         fn drop(&mut self) {
             for id in &self.ids {
-                if let Err(error) = self.tcp.remove_listening_rule(id) {
+                if let Err(error) = self.tcp.retire_listener(id, true) {
                     log::warn!("Failed to retire task service listener: {error}");
                 }
             }
@@ -126,13 +126,14 @@ pub(crate) async fn bind_task_listeners(
         ids: Vec::new(),
     };
     for endpoint in service_expose_endpoint_bindings(&manifest) {
-        let id = tcp
-            .add_listening_rule(ListeningRule {
+        let id = tcp.install_listener(
+            ListeningRule {
                 host: "127.0.0.1".into(),
                 port: endpoint.host_port,
                 protocol: Some(endpoint.protocol),
-            })
-            .await?;
+            },
+            true,
+        )?;
         listeners.ids.push(id);
     }
     runtime.on_task_exit(name, move || drop(listeners))

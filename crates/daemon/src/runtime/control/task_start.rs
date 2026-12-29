@@ -1,4 +1,4 @@
-//! A local daemon startup request. No manifest or RPC can supply this grant.
+//! Local approval. No manifest, network RPC or peer can supply this grant.
 use super::*;
 use crate::runtime::providers::TaskLaunch;
 use anyhow::{Context, ensure};
@@ -31,14 +31,14 @@ impl TaskLaunch {
     }
 }
 
-/// A pinned request consumed before publishing the service-control transports.
+/// A pinned request consumed by one launch.
 pub(crate) struct PendingTaskStart {
     service: PersistedService,
     launch: TaskLaunch,
 }
 
 impl RuntimeControl {
-    /// Called before either service-control transport is registered.
+    /// At startup, capture before restore can re-stage a missing component.
     pub(crate) fn prepare_task_start(
         &self,
         request: &str,
@@ -59,9 +59,7 @@ impl RuntimeControl {
         let service = self
             .service_state
             .lock()
-            .persisted_services()
-            .into_iter()
-            .find(|s| s.local_service_id == id)
+            .service_by_id(id)
             .context("unknown local service ID")?;
         ensure!(
             service.manifest.runtime == RuntimeKind::Wasmtime
@@ -76,12 +74,19 @@ impl RuntimeControl {
         let name = &service.manifest.name;
         self.ensure_service_configuration_loaded(name)?;
 
-        // Capture before ordinary restore can re-stage a missing component.
         let paths = FungiPaths::from_fungi_home(home);
-        let yaml = std::fs::read(paths.services_root().join(id).join("service.yaml"))?;
+        let saved = paths.services_root().join(id).join("service.yaml");
+        let file = open_direct(&saved, OFlags::RDONLY)?;
         ensure!(
-            matches_hash(&yaml, manifest_hash)
-                && yaml == crate::runtime::service_manifest_to_yaml(&service.manifest)?.as_bytes(),
+            file.metadata()?.is_file(),
+            "expected a regular saved manifest"
+        );
+        let canonical = crate::runtime::service_manifest_to_yaml(&service.manifest)?;
+        let mut yaml = Vec::new();
+        file.take(canonical.len() as u64 + 1)
+            .read_to_end(&mut yaml)?;
+        ensure!(
+            matches_hash(&yaml, manifest_hash) && yaml == canonical.as_bytes(),
             "saved service definition does not match the reviewed manifest"
         );
         let component = paths.service_artifacts_dir(id).join("component.wasm");
@@ -112,9 +117,58 @@ impl RuntimeControl {
                 && self.wasmtime.has_service(name),
             "approved service changed or failed to restore"
         );
-        self.wasmtime.start_process(name, Some(request.launch))?;
+        self.wasmtime
+            .start_reviewed(&approved.manifest, request.launch)?;
         // Leave desired state stopped, including across daemon restarts.
         Ok(approved.manifest.name)
+    }
+
+    pub(crate) fn task_status(&self) -> Result<String> {
+        Ok(self
+            .wasmtime
+            .task_status()?
+            .unwrap_or_else(|| "inactive".into()))
+    }
+
+    pub(crate) async fn grant_task(
+        &self,
+        approval: &str,
+        home: &Path,
+        tcp: &crate::controls::TcpTunnelingControl,
+    ) -> Result<()> {
+        let id = approval.split(':').next().unwrap_or_default();
+        let name = self
+            .service_state
+            .lock()
+            .service_by_id(id)
+            .context("unknown local service ID")?
+            .manifest
+            .name;
+        // An unrelated remote apply may be waiting on a download. Do not
+        // queue grants behind it or block revocation of another service.
+        ensure!(
+            self.wasmtime.task_status()?.is_none(),
+            "revoke the active task service first"
+        );
+        let _operation = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            self.lock_service_operation(&name),
+        )
+        .await
+        .context("task service is busy")?;
+        let request = self.prepare_task_start(approval, home, true)?;
+        ensure!(
+            request.service.manifest.name == name
+                && self.get_service_manifest(&name).as_ref() == Some(&request.service.manifest),
+            "task service changed or failed to restore"
+        );
+        self.wasmtime
+            .start_reviewed(&request.service.manifest, request.launch)?;
+        if let Err(error) = crate::service_endpoints::bind_task_listeners(self, tcp, &name) {
+            self.wasmtime.stop_task_worker(Some(&name)).await?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) async fn shutdown_task_worker(&self) -> Result<()> {

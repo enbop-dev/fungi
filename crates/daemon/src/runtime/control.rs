@@ -382,7 +382,7 @@ impl RuntimeControl {
         match runtime {
             RuntimeKind::Unknown => bail!("unknown service runtime"),
             RuntimeKind::Wasmtime => {
-                if self.wasmtime.start_process(name, None)? {
+                if self.wasmtime.start_process(name)? {
                     // An ordinary start of an already running one-shot instance is a no-op.
                     return Ok(());
                 }

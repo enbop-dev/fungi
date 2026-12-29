@@ -15,6 +15,10 @@ mod service_endpoints;
 mod service_state;
 mod services;
 mod settings;
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_control;
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+pub use task_control::TaskCommand;
 
 /// Utilities for spawning ephemeral [`FungiDaemon`] instances in tests.
 ///
@@ -57,6 +61,11 @@ pub use settings::Settings;
 
 #[derive(Debug, Clone, Default, Parser)]
 pub struct DaemonArgs {
+    /// Allow the local OS account to grant, inspect and revoke one task launch at a time.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long, conflicts_with = "start_with_tasks")]
+    pub task_control: bool,
+
     /// Start a stopped local Wasmtime service once with tasks and all its writable mounts.
     #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
     #[arg(long, value_name = "LOCAL_ID:MANIFEST_SHA256:COMPONENT_SHA256")]

@@ -18,12 +18,21 @@ pub struct DaemonCommandArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum DaemonSubcommand {
+    /// Control one task service on a local daemon started with --task-control.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[command(subcommand)]
+    Tasks(fungi_daemon::TaskCommand),
     /// Start a simple Fungi relay server
     RelayServer(RelayArgs),
 }
 
 pub async fn execute(common: CommonArgs, args: DaemonCommandArgs) -> Result<()> {
     match args.subcommand {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        Some(DaemonSubcommand::Tasks(command)) => {
+            println!("{}", command.send(&common.fungi_dir()).await?);
+            Ok(())
+        }
         Some(DaemonSubcommand::RelayServer(relay_args)) => {
             super::fungi_relay::run(relay_args).await
         }

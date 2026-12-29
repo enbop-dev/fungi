@@ -20,6 +20,7 @@ struct ForwardingRuleState {
 /// State for active listening rules  
 #[derive(Debug)]
 struct ListeningRuleState {
+    task_owned: bool,
     rule: ListeningRule,
     task_handle: JoinHandle<Result<(), super::port_listen::TcpTunnelingError>>,
     cancellation_token: CancellationToken,
@@ -133,6 +134,10 @@ impl TcpTunnelingControl {
     /// Add a new listening rule (remote peer -> local port)
     /// async is necessary for tokio::spawn
     pub async fn add_listening_rule(&self, rule: ListeningRule) -> Result<String> {
+        self.install_listener(rule, false)
+    }
+
+    pub(crate) fn install_listener(&self, rule: ListeningRule, task_owned: bool) -> Result<String> {
         let rule_id = self.generate_listening_rule_id(&rule);
 
         let mut rules = self.listening_rules.lock();
@@ -162,6 +167,7 @@ impl TcpTunnelingControl {
         });
 
         let rule_state = ListeningRuleState {
+            task_owned,
             rule,
             task_handle,
             cancellation_token,
@@ -173,7 +179,19 @@ impl TcpTunnelingControl {
 
     /// Remove a listening rule by ID
     pub fn remove_listening_rule(&self, rule_id: &str) -> Result<()> {
+        self.retire_listener(rule_id, false)
+    }
+
+    pub(crate) fn retire_listener(&self, rule_id: &str, task_owned: bool) -> Result<()> {
         let mut rules = self.listening_rules.lock();
+        // Ordinary stop/remove synchronizes listeners after releasing the
+        // service lock. It must not retire a newly granted launch.
+        if rules
+            .get(rule_id)
+            .is_some_and(|rule| rule.task_owned != task_owned)
+        {
+            return Ok(());
+        }
         if let Some(rule_state) = rules.remove(rule_id) {
             let listening_protocol = listening_protocol(&rule_state.rule)?;
 
