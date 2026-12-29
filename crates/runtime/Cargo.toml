@@ -7,6 +7,11 @@ publish = false
 [dependencies]
 bytes = { workspace = true }
 cap-primitives = { workspace = true }
+sha2 = "0.10"
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 wasmtime = { workspace = true, features = ["component-model-async", "cranelift", "runtime", "std"] }
 wasmtime-wasi = { workspace = true, features = ["p2", "p3"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+wat = "1"

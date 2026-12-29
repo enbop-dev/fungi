@@ -44,10 +44,16 @@ Host and parent bindings share the [same WIT world](wit/world.wit).
 - **Execution.** The [host](src/tasks/mod.rs) schedules tasks in the same
   process. Up to 16 slots per parent cover loading and live handles, including
   completed tasks until released. The [loader](src/tasks/loader.rs) accepts
-  authorized components up to 64 MiB. The [execution layer](src/execution/command.rs)
-  compiles them on demand with a separate engine shared by the parent's children.
+  authorized components up to 64 MiB. Children share a separate engine per parent.
   Each run gets 200 million fuel units and a 64 MiB limit per linear memory.
   CLI execution budgets apply to the parent independently.
+- **Compilation cache.** Each spawn reopens the command under the parent's
+  preopens and reads it before looking up its length and SHA-256 digest.
+  The [execution layer](src/execution/command.rs) reuses only compiled components.
+  Each parent queues reads and compilation one at a time. Children can run
+  concurrently. The in-memory LRU holds up to four components and 64 MiB of
+  mapped images per parent. Larger images bypass the cache. Compiler memory,
+  metadata and images held by active commands can increase total memory use.
 
 ## Check the contract
 

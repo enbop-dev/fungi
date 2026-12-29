@@ -7,7 +7,7 @@ use std::{
 use bytes::BytesMut;
 use tokio::{
     io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
 };
 use wasmtime::{
     AsContextMut, Result, StoreContextMut,
@@ -52,7 +52,7 @@ fn valid_guest_path(path: &str) -> bool {
 }
 
 struct TaskHost {
-    loader: Arc<Loader>,
+    loader: Arc<Mutex<Loader>>,
     filesystem: WasiFilesystemCtx,
     slots: Arc<Semaphore>,
 }
@@ -63,7 +63,7 @@ pub fn add_to_linker<T: WasiView + 'static>(linker: &mut Linker<T>, parent: &mut
     let view = parent.ctx();
     let filesystem = view.ctx.filesystem();
     let host = TaskHost {
-        loader: Arc::new(Loader::new(filesystem)?),
+        loader: Arc::new(Mutex::new(Loader::new(filesystem)?)),
         filesystem: filesystem.clone(),
         slots: Arc::new(Semaphore::new(MAX_TASKS)),
     };
@@ -134,6 +134,9 @@ impl<T> tasks::HostWithStore<T> for HasSelf<ResourceTable> {
         });
         let prepared = match request {
             Ok((loader, filesystem, slot)) => {
+                // Queue before taking a blocking thread. The guard stays with the
+                // read and compilation even if the awaiting spawn is cancelled.
+                let mut loader = loader.lock_owned().await;
                 tokio::task::spawn_blocking(move || {
                     let executable = loader.prepare(&path)?;
                     Ok((executable, path, filesystem, slot))

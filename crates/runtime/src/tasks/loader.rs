@@ -76,7 +76,8 @@ impl Loader {
         Ok(file)
     }
 
-    pub fn prepare(&self, path: &str) -> Result<Command, SpawnError> {
+    pub fn prepare(&mut self, path: &str) -> Result<Command, SpawnError> {
+        // Resolve and read under the current preopens even on a cache hit.
         let mut bytes = Vec::new();
         self.open(path)?
             .take(MAX_COMPONENT_BYTES + 1)
@@ -100,35 +101,4 @@ fn file_error(error: std::io::Error) -> SpawnError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use wasmtime_wasi::{FsPerms, WasiCtx};
-
-    #[test]
-    fn loader_uses_the_most_specific_wasi_preopen() -> Result<()> {
-        let mut wasi = WasiCtx::builder();
-        wasi.preopened_dir("src", "/", FsPerms::ReadOnly)?;
-        wasi.preopened_dir(".", "demo", FsPerms::ReadOnly)?;
-        let loader = Loader::new(wasi.build().filesystem())?;
-        assert!(loader.open("/lib.rs").is_ok());
-        assert!(loader.open("/demo/Cargo.toml").is_ok());
-        assert!(matches!(
-            loader.open("/demo/lib.rs"),
-            Err(SpawnError::NotFound)
-        ));
-        assert!(matches!(
-            loader.open("/demo-other/Cargo.toml"),
-            Err(SpawnError::NotFound)
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_guest_paths_are_ambiguous() -> Result<()> {
-        let mut wasi = WasiCtx::builder();
-        wasi.preopened_dir(".", "/demo", FsPerms::ReadOnly)?;
-        wasi.preopened_dir("src", "demo/", FsPerms::ReadOnly)?;
-        assert!(Loader::new(wasi.build().filesystem()).is_err());
-        Ok(())
-    }
-}
+mod tests;

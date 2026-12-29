@@ -1588,9 +1588,12 @@ version = "0.8.1"
 dependencies = [
  "bytes",
  "cap-primitives",
+ "sha2",
+ "tempfile",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",
+ "wat",
 ]
 
 [[package]]

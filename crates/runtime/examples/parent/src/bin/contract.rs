@@ -2,7 +2,7 @@
 wit_bindgen::generate!({ path: "../../wit", world: "task-host", generate_all });
 
 use fungi::runtime::tasks::{ExitStatus, SpawnError, Spawned, spawn};
-use futures_util::future::join3;
+use futures_util::future::{join, join3};
 
 const CHILD: &str = "/demo/task-example-child.wasm";
 
@@ -88,11 +88,18 @@ async fn trap() {
 async fn cancellation() {
     for cancel in [true, false] {
         let (mut writer, reader) = wit_stream::new();
+        let (mut other_writer, other_reader) = wit_stream::new();
+        let (first, second) = join(
+            spawn(CHILD.into(), vec![], Some(reader)),
+            spawn(CHILD.into(), vec![], Some(other_reader)),
+        )
+        .await;
+        let sibling = second.unwrap();
         let Spawned {
             child,
             mut stdout,
             stderr,
-        } = spawn(CHILD.into(), vec![], Some(reader)).await.unwrap();
+        } = first.unwrap();
         // Keep stdin open so the child is still running at cancel or drop.
         assert!(writer.write_all(b"go\n".to_vec()).await.is_empty());
         for byte in b"go\n" {
@@ -108,6 +115,18 @@ async fn cancellation() {
         assert!(stdout.collect().await.is_empty());
         assert!(stderr.collect().await.is_empty());
         drop(writer);
+
+        // Cancelling one instance must leave its sibling and streams usable.
+        assert!(
+            other_writer
+                .write_all(b"still alive".to_vec())
+                .await
+                .is_empty()
+        );
+        drop(other_writer);
+        assert_eq!(sibling.stdout.collect().await, b"still alive");
+        assert!(sibling.stderr.collect().await.is_empty());
+        assert!(matches!(sibling.child.wait().await, ExitStatus::Exited(0)));
     }
 }
 
@@ -127,7 +146,7 @@ async fn paths() {
 fn main() {
     wit_bindgen::block_on(async {
         paths().await;
-        arguments().await;
+        join(arguments(), filesystem()).await;
         filesystem().await;
         streams().await;
         nonzero_exit().await;
