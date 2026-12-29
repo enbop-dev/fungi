@@ -8,6 +8,11 @@ edition.workspace = true
 [features]
 # Expose TestDaemon and helpers for integration tests and external test crates.
 test-support = []
+experimental-service-tasks = ["dep:rustix", "dep:sha2"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["process"], optional = true }
+sha2 = { version = "0.10", optional = true }
 
 
 [dependencies]

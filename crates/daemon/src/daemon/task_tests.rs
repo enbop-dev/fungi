@@ -1,0 +1,218 @@
+//! Keep the host alive while exercising worker and listener ownership.
+use super::*;
+use crate::{
+    parse_service_manifest_yaml,
+    service_state::{DesiredServiceState, ServiceStateStore},
+    test_support::{TestDaemonBuilder, reserve_ephemeral_port},
+};
+use fungi_config::tcp_tunneling::ListeningRule;
+use sha2::{Digest, Sha256};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+#[tokio::test]
+async fn failed_task_grant_releases_the_daemon_port() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let port = reserve_ephemeral_port();
+    let mut config = FungiConfig::apply_from_dir(home)?;
+    config.network.listen_tcp_port = port;
+    config.network.relay_enabled = false;
+    let result = FungiDaemon::start_with(
+        DaemonArgs {
+            start_with_tasks: Some("invalid".into()),
+            ..Default::default()
+        },
+        config,
+        Keypair::generate_ed25519(),
+        DevicesConfig::apply_from_dir(home)?,
+        TrustedDevicesConfig::in_memory(vec![]),
+        DirectAddressCache::apply_from_dir(home)?,
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("unexpected grant")
+    };
+    assert!(error.to_string().contains("missing manifest SHA-256"));
+    let _listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    Ok(())
+}
+
+async fn stage(home: &Path) -> Result<(RuntimeControl, ServiceLauncher)> {
+    let launcher = home.join("launcher");
+    fs::write(&launcher, "#!/bin/sh\necho $$\nexec sleep 30\n")?;
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+    fs::write(home.join("app.wasm"), b"component")?;
+    let store = home.join("services");
+    let runtime = RuntimeControl::new(
+        home.join("runtime"),
+        launcher.clone(),
+        home.into(),
+        store.clone(),
+        vec![],
+        true,
+    )?;
+    let manifest = parse_service_manifest_yaml(
+        r#"fungi: service/v1
+id: worker
+run:
+  provider: wasmtime
+  source: {file: app.wasm}
+  permissions: {tasks: true}
+publish:
+  a: {tcp: {port: 18101}}
+  b: {tcp: {port: 18102}}
+"#,
+        home,
+        home,
+    )?;
+    runtime.apply(&manifest).await?;
+    let id = ServiceStateStore::load(store.clone())?.local_service_id("worker")?;
+    let yaml = fs::read(store.join(&id).join("service.yaml"))?;
+    let request = format!(
+        "{id}:{:x}:{:x}",
+        Sha256::digest(yaml),
+        Sha256::digest(b"component")
+    );
+    Ok((
+        runtime,
+        ServiceLauncher {
+            executable: launcher,
+            task_request: Some(request),
+        },
+    ))
+}
+
+#[tokio::test]
+async fn failed_task_publication_stops_worker_and_only_removes_new_listeners() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let (runtime, launcher) = stage(home).await?;
+    let request = launcher.task_request.unwrap();
+    let node = TestDaemonBuilder::new().build().await?;
+    let services = node.daemon().services();
+    let tcp = services.tcp_tunneling();
+    // The first listener can register, but the second belongs to another owner.
+    let existing = tcp
+        .add_listening_rule(ListeningRule {
+            host: "127.0.0.1".into(),
+            port: 18102,
+            protocol: Some(fungi_util::protocols::service_port_protocol("worker", "b")),
+        })
+        .await?;
+    let pending = runtime.prepare_task_start(&request, home)?;
+    let name = runtime.start_approved_task(pending).await?;
+    assert!(runtime.inspect_by_name(&name).await?.status.is_running());
+    let error = publish_task_service(&runtime, services, &name)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Listening rule already exists"),
+        "{error:#}"
+    );
+    assert!(!runtime.inspect_by_name(&name).await?.status.is_running());
+    let rules = tcp.get_listening_rules();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].0, existing);
+    tcp.remove_listening_rule(&existing)?;
+    Ok(())
+}
+
+async fn worker_pid(home: &Path, name: &str) -> Result<u32> {
+    let log = home.join("runtime/wasmtime").join(name).join("runtime.log");
+    Ok(tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(text) = fs::read_to_string(&log)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?)
+}
+
+async fn wait_reaped(pid: u32) -> Result<()> {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while proc.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn task_worker_ends_with_daemon_even_if_control_survives() -> Result<()> {
+    for graceful in [true, false] {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let (_, launcher) = stage(home).await?;
+        let mut config = FungiConfig::apply_from_dir(home)?;
+        config.network.listen_tcp_port = reserve_ephemeral_port();
+        config.network.relay_enabled = false;
+        let daemon = FungiDaemon::start_node(
+            launcher,
+            config,
+            Keypair::generate_ed25519(),
+            DevicesConfig::apply_from_dir(home)?,
+            TrustedDevicesConfig::in_memory(vec![]),
+            DirectAddressCache::apply_from_dir(home)?,
+        )
+        .await?;
+        let control = daemon.control();
+        let pid = worker_pid(home, "worker").await?;
+        let tcp = control.services().tcp_tunneling();
+        assert_eq!(tcp.get_listening_rules().len(), 2);
+        if graceful {
+            daemon.shutdown().await;
+        } else {
+            drop(daemon);
+        }
+        assert!(tcp.get_listening_rules().is_empty());
+        wait_reaped(pid).await?;
+        assert!(
+            !control
+                .services()
+                .runtime()
+                .inspect_by_name("worker")
+                .await?
+                .status
+                .is_running()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_task_start_reaps_restored_workers_without_changing_running_intent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let (staging, launcher) = stage(home).await?;
+    let mut plain = staging.get_service_manifest("worker").unwrap();
+    plain.name = "plain".into();
+    plain.permissions.tasks = false;
+    let store = home.join("services");
+    let mut saved = ServiceStateStore::load(store.clone())?;
+    saved.upsert_service_with_local_service_id(&plain, DesiredServiceState::Running, None)?;
+    let runtime = RuntimeControl::new(
+        home.join("runtime"),
+        launcher.executable,
+        home.into(),
+        store.clone(),
+        vec![],
+        true,
+    )?;
+    let guard = RestoringWorkers(Some(runtime.clone()));
+    runtime.restore_persisted_state().await?;
+    let pid = worker_pid(home, "plain").await?;
+    drop(guard);
+    wait_reaped(pid).await?;
+    assert!(!runtime.inspect_by_name("plain").await?.status.is_running());
+    assert_eq!(
+        ServiceStateStore::load(store)?.desired_state("plain"),
+        Some(DesiredServiceState::Running)
+    );
+    Ok(())
+}

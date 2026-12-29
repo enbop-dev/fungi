@@ -33,6 +33,28 @@ pub struct WasmtimeRuntimeProvider {
     services: Arc<Mutex<HashMap<String, WasmtimeServiceState>>>,
 }
 
+/// Holds the verified component and preopens for this process only.
+pub(super) struct TaskLaunch {
+    pub(super) component: PathBuf,
+    pub(super) mounts: Vec<ServiceMount>,
+    pub(super) _pins: Vec<fs::File>,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) retire: Option<Box<dyn FnOnce() + Send + Sync>>,
+}
+
+pub(crate) struct ServiceProcess {
+    // Drop the kill-on-drop worker before releasing its pinned descriptors.
+    pub(super) child: Child,
+    tasks: Option<TaskLaunch>,
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+impl ServiceProcess {
+    pub(crate) async fn terminate(mut self) -> std::io::Result<()> {
+        self.child.kill().await
+    }
+}
+
 pub(crate) struct WasmtimeServiceState {
     pub(crate) manifest: ServiceManifest,
     pub(crate) source_display: String,
@@ -40,7 +62,7 @@ pub(crate) struct WasmtimeServiceState {
     pub(crate) service_dir: PathBuf,
     pub(crate) runtime_dir: PathBuf,
     pub(crate) log_file_path: PathBuf,
-    pub(crate) child: Option<Child>,
+    pub(crate) child: Option<ServiceProcess>,
     pub(crate) last_exit_code: Option<i32>,
 }
 
@@ -375,21 +397,103 @@ impl WasmtimeRuntimeProvider {
     }
 
     pub async fn start(&self, handle: &str) -> Result<()> {
+        self.start_process(handle, None).map(|_| ())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) fn discard_unpublished_workers(&self) {
+        for state in self.services.lock().values_mut() {
+            state.child.take();
+        }
+    }
+
+    // A single daemon invocation can approve at most one launch. Identify it
+    // by the live grant, never by a name that a replacement might reuse.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) fn take_task_worker(&self) -> Option<ServiceProcess> {
+        let mut services = self.services.lock();
+        let state = services.values_mut().find(|state| {
+            state
+                .child
+                .as_ref()
+                .is_some_and(|process| process.tasks.is_some())
+        })?;
+        state.child.take()
+    }
+
+    // Keep cleanup attached to this launch, even when stop or inspect reaps it
+    // before the exit notification. Never keep the provider alive just to wait.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) fn on_task_exit(
+        &self,
+        name: &str,
+        retire: Box<dyn FnOnce() + Send + Sync>,
+    ) -> Result<()> {
+        let mut services = self.services.lock();
+        let Some(process) = services
+            .get_mut(name)
+            .and_then(|state| state.child.as_mut())
+        else {
+            bail!("task service exited before endpoint registration");
+        };
+        process
+            .tasks
+            .as_mut()
+            .context("missing one-shot launch")?
+            .retire = Some(retire);
+        Ok(())
+    }
+
+    // Arm the notification before publishing the worker. If pidfd_open fails,
+    // the unregistered kill-on-drop child is dropped by start_process.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    fn watch_task_exit(&self, name: String, child: &Child) -> Result<()> {
+        use rustix::process::{Pid, PidfdFlags, pidfd_open};
+        use tokio::io::unix::AsyncFd;
+
+        let pid = child
+            .id()
+            .and_then(|id| Pid::from_raw(id as i32))
+            .context("missing worker PID")?;
+        let exit = AsyncFd::new(pidfd_open(pid, PidfdFlags::empty())?)?;
+        let weak = Arc::downgrade(&self.services);
+        tokio::spawn(async move {
+            if let Err(error) = exit.readable().await {
+                log::warn!("Failed to monitor task service: {error}");
+                return;
+            }
+            if let Some(services) = weak.upgrade()
+                && let Some(state) = services.lock().get_mut(&name)
+                && state.child.as_ref().is_some_and(|p| p.tasks.is_some())
+                && let Err(error) = refresh_child_state(state)
+            {
+                log::warn!("Failed to reap task service: {error}");
+            }
+        });
+        Ok(())
+    }
+
+    /// Returns true for a one-shot process whose desired state must stay stopped.
+    pub(super) fn start_process(&self, handle: &str, tasks: Option<TaskLaunch>) -> Result<bool> {
         let mut services = self.services.lock();
         let state = services
             .get_mut(handle)
             .ok_or_else(|| anyhow::anyhow!("wasmtime service not found: {handle}"))?;
 
         refresh_child_state(state)?;
-        if state.child.is_some() {
-            return Ok(());
+        if let Some(process) = &state.child {
+            if tasks.is_some() {
+                bail!("task grant requires a stopped service");
+            }
+            return Ok(process.tasks.is_some());
         }
 
-        if state.manifest.permissions.tasks {
+        if state.manifest.permissions.tasks != tasks.is_some() {
             bail!("service requires explicit local authorization for tasks");
         }
 
-        let mut command = build_wasmtime_command(&self.launcher_path, &self.fungi_home, state)?;
+        let mut command =
+            build_wasmtime_command(&self.launcher_path, &self.fungi_home, state, tasks.as_ref())?;
         let stdout = OpenOptions::new()
             .create(true)
             .append(true)
@@ -417,9 +521,14 @@ impl WasmtimeRuntimeProvider {
         let child = command
             .spawn()
             .context("Failed to spawn fungi WASI process")?;
-        state.child = Some(child);
+        let once = tasks.is_some();
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if once {
+            self.watch_task_exit(handle.to_owned(), &child)?;
+        }
+        state.child = Some(ServiceProcess { child, tasks });
         state.last_exit_code = None;
-        Ok(())
+        Ok(once)
     }
 
     pub async fn stop(&self, handle: &str) -> Result<()> {
@@ -432,15 +541,17 @@ impl WasmtimeRuntimeProvider {
             state.child.take()
         };
 
-        let Some(mut child) = child.take() else {
+        let Some(mut process) = child.take() else {
             return Ok(());
         };
 
-        child
+        process
+            .child
             .kill()
             .await
             .context("Failed to kill fungi WASI process")?;
-        let status = child
+        let status = process
+            .child
             .wait()
             .await
             .context("Failed to wait for fungi WASI process")?;

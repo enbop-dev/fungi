@@ -48,6 +48,9 @@ pub struct AppliedService {
     pub outcome: ServiceApplyOutcome,
 }
 
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_start;
+
 impl RuntimeControl {
     pub fn new(
         runtime_root: PathBuf,
@@ -378,9 +381,14 @@ impl RuntimeControl {
         self.ensure_runtime_service(runtime, name).await?;
         match runtime {
             RuntimeKind::Unknown => bail!("unknown service runtime"),
-            RuntimeKind::Wasmtime => self.wasmtime.start(name).await,
-            RuntimeKind::External => Ok(()),
-        }?;
+            RuntimeKind::Wasmtime => {
+                if self.wasmtime.start_process(name, None)? {
+                    // An ordinary start of an already running one-shot instance is a no-op.
+                    return Ok(());
+                }
+            }
+            RuntimeKind::External => {}
+        }
         self.set_desired_state(name, DesiredServiceState::Running)
     }
 

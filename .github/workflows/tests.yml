@@ -68,3 +68,17 @@ jobs:
     - name: Run all tests
       run: |
         cargo test --all
+
+    - name: Check experimental service tasks
+      if: runner.os == 'Linux'
+      shell: bash
+      timeout-minutes: 15
+      run: |
+        rustup target add wasm32-wasip2 wasm32-wasip3
+        export FUNGI_TEST_GUESTS="$PWD/target/service-guests"
+        examples=crates/runtime/examples/Cargo.toml
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip2 -p task-example-child
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin task-echo
+        cargo test --locked -p fungi -p fungi-daemon --features fungi/experimental-service-tasks \
+          --lib --test cli_smoke --test allowlist_protocol_tests -- --include-ignored \
+          service_tasks:: launch_uses_the_reviewed_bytes remote_start_cannot_carry trusted_peer_cannot_grant_tasks task_tests::

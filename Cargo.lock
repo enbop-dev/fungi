@@ -1470,12 +1470,14 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tonic",
  "wasmtime",
  "wasmtime-cli",
+ "wat",
 ]
 
 [[package]]
@@ -1535,10 +1537,12 @@ dependencies = [
  "parking_lot",
  "rand 0.8.6",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

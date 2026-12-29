@@ -51,6 +51,11 @@ pub(crate) async fn sync_service_endpoint_listeners_by_name(
     name: &str,
     enabled: bool,
 ) -> Result<()> {
+    // Repeat-start of a live one-shot must not recreate its retired listeners.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    if enabled && runtime.desired_stopped(name) {
+        return Ok(());
+    }
     let manifest = runtime.get_service_manifest(name);
     sync_service_endpoint_listeners_for_manifest(tcp_tunneling, manifest.as_ref(), enabled).await
 }
@@ -89,4 +94,46 @@ pub(crate) async fn sync_service_endpoint_listeners_for_manifest(
         }
     }
     Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+pub(crate) async fn bind_task_listeners(
+    runtime: &RuntimeControl,
+    tcp: &TcpTunnelingControl,
+    name: &str,
+) -> Result<()> {
+    // Own only the rules added by this launch, even on partial registration.
+    struct Listeners {
+        tcp: TcpTunnelingControl,
+        ids: Vec<String>,
+    }
+
+    impl Drop for Listeners {
+        fn drop(&mut self) {
+            for id in &self.ids {
+                if let Err(error) = self.tcp.remove_listening_rule(id) {
+                    log::warn!("Failed to retire task service listener: {error}");
+                }
+            }
+        }
+    }
+
+    let manifest = runtime
+        .get_service_manifest(name)
+        .ok_or_else(|| anyhow::anyhow!("missing task service manifest"))?;
+    let mut listeners = Listeners {
+        tcp: tcp.clone(),
+        ids: Vec::new(),
+    };
+    for endpoint in service_expose_endpoint_bindings(&manifest) {
+        let id = tcp
+            .add_listening_rule(ListeningRule {
+                host: "127.0.0.1".into(),
+                port: endpoint.host_port,
+                protocol: Some(endpoint.protocol),
+            })
+            .await?;
+        listeners.ids.push(id);
+    }
+    runtime.on_task_exit(name, move || drop(listeners))
 }

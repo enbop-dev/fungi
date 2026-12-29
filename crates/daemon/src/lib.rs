@@ -57,6 +57,11 @@ pub use settings::Settings;
 
 #[derive(Debug, Clone, Default, Parser)]
 pub struct DaemonArgs {
+    /// Start a stopped local Wasmtime service once with tasks and all its writable mounts.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long, value_name = "LOCAL_ID:MANIFEST_SHA256:COMPONENT_SHA256")]
+    pub start_with_tasks: Option<String>,
+
     #[clap(
         long,
         help = "Exit when stdin is closed (useful when running as a subprocess)"

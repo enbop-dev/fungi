@@ -70,3 +70,84 @@ target/debug/fungi run --tasks --dir "$guests/wasm32-wasip2/release::/demo" \
   "$guests/wasm32-wasip3/release/contract.wasm"
 # task contract passed
 ```
+
+## One local service launch (experimental Linux build)
+
+This experiment requires Linux with `openat2`, `pidfd_open`, sealed memfd
+files and a worker that can open its parent's `/proc/<pid>/fd` entries.
+Build the examples above and use an isolated node owned by the local operator.
+
+```sh
+cargo build --locked -p fungi --features experimental-service-tasks
+```
+
+Add the following requirement inside the service's existing `run` section.
+
+```yaml
+permissions:
+  tasks: true
+```
+
+This declaration alone does not authorize a launch. Apply the Wasmtime
+service and leave it stopped. Shut down its daemon.
+In the node's `services/<local-id>/` directory, check the instance in
+`service.yaml` and confirm that `state.json` has the same ID and desired
+state `stopped`. Inspect the saved manifest, including environment, arguments,
+TCP access and every mount. Review the parent component against a trusted
+build. Use the SHA-256 of the exact saved YAML and the SHA-256 of the approved
+binary staged at `artifacts/services/<local-id>/component.wasm`. Do not
+automatically approve whatever happens to be present on disk.
+
+```sh
+target/debug/fungi --fungi-dir "$node" daemon \
+  --start-with-tasks "$local_id:$manifest_sha256:$component_sha256"
+```
+
+Granting tasks requires restarting the entire node. An invalid grant can
+prevent daemon startup. Each invocation authorizes just one service for one
+launch. Starting the daemon again with the flag creates a fresh grant.
+Run it manually and keep it out of restart scripts and permanent configuration.
+
+The hashes are public identifiers for reviewed inputs.
+Authority comes from starting the daemon under the local account with
+the node lock held. Neither the TCP RPC interface nor service-control grants
+tasks. A manifest's `run.args` only supplies guest arguments.
+
+The launcher checks the canonical saved manifest and snapshots the staged
+parent (up to 64 MiB). Use absolute, symlink-free host directories and named
+guest mounts such as `/demo`. The existing host path policy still applies.
+The mounted directories are pinned but their **contents remain mutable**.
+Every readable compatible command in those directories can run with all
+their write permissions. Use dedicated directories with trusted writers.
+A parent with a published TCP endpoint keeps its existing network access.
+The task host does not pass those network grants, environment or tasks
+capability to children.
+
+Check `service inspect` and `service logs` for actual startup. A successful
+spawn does not imply endpoint readiness. The persisted intent stays stopped
+even when a peer repeats start on the live instance. Stop, replacement, exit
+or daemon shutdown ends this launch. A subsequent ordinary start has no
+grant. A peer trusted for service control retains its existing management
+rights, including stop and replace.
+
+The [loopback example](examples/parent/src/bin/task-echo.rs) reads `PORT` and
+runs only `/demo/task-example-child.wasm`. It accepts one connection at a time
+and echoes four-byte frames ending in a newline. It has no application-level
+authentication or timeout. Use it only in an isolated test.
+
+After building both examples above, run the Linux lifecycle check explicitly.
+It uses `ps` from procps and creates three temporary nodes, including an
+untrusted peer. With
+`CHECK_ISOLATION` set, the example also checks a child's denied loopback
+connection and rejected task import before accepting requests. In this test
+mode a first frame of `bye\n` ends the example normally.
+
+```sh
+FUNGI_TEST_GUESTS="$guests" cargo test --locked -p fungi --features experimental-service-tasks \
+  --test cli_smoke -- --ignored --exact service_tasks::one_shot_service_lifecycle
+```
+
+The experimental launcher retires its published listeners on worker exit.
+This cleanup is asynchronous. Wait for shutdown before reusing the port.
+Ordinary services with running intent can retain their forwarding rules after
+guest exit. Explicitly stop those services before reusing their ports.

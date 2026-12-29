@@ -104,3 +104,47 @@ async fn untrusted_device_cannot_use_node_capabilities_over_existing_inbound_con
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn trusted_peer_cannot_grant_tasks_in_a_service_manifest() -> Result<()> {
+    let (client, server) = fungi_daemon::test_support::spawn_connected_pair().await?;
+    let peer = server.peer_id();
+    let address = server.tcp_multiaddr();
+    client
+        .swarm_control()
+        .invoke_swarm(move |swarm| {
+            swarm.dial(DialOpts::peer_id(peer).addresses(vec![address]).build())
+        })
+        .await??;
+    client.wait_connected(peer, Duration::from_secs(5)).await?;
+    // Submit directly over service-control, without the CLI's YAML parser.
+    let yaml = r#"fungi: service/v1
+id: ungranted
+run:
+  provider: wasmtime
+  permissions: { tasks: true, grant: true }
+  source: { file: demo.wasm }
+publish:
+  main: { tcp: { port: 18080 } }
+"#;
+    let error = client
+        .daemon()
+        .remote_pull_service(peer, yaml.into())
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("grant"), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn remote_start_cannot_carry_a_launch_grant() -> Result<()> {
+    use fungi_daemon::ServiceControlRequest;
+    let request: ServiceControlRequest = serde_json::from_str(
+        r#"{"action":"start_service","service":"echo","tasks":true,"start_with_tasks":"fake"}"#,
+    )?;
+    // Existing peers tolerate unknown fields, but the runtime gets only a name.
+    assert!(matches!(request, ServiceControlRequest::StartService {
+        request_id: None, service
+    } if service == "echo"));
+    Ok(())
+}

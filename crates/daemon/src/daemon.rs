@@ -53,6 +53,25 @@ impl Drop for StartingSwarm {
     }
 }
 
+struct ServiceLauncher {
+    executable: PathBuf,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    task_request: Option<String>,
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+struct RestoringWorkers(Option<RuntimeControl>);
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+impl Drop for RestoringWorkers {
+    fn drop(&mut self) {
+        if let Some(runtime) = &self.0 {
+            // Protocol handlers may retain the runtime after a failed startup.
+            runtime.discard_unpublished_workers();
+        }
+    }
+}
+
 impl FungiDaemon {
     pub fn control(&self) -> FungiControl {
         self.control.clone()
@@ -84,7 +103,32 @@ impl FungiDaemon {
     }
 
     pub async fn start_with(
-        args: DaemonArgs,
+        _args: DaemonArgs,
+        config: FungiConfig,
+        keypair: Keypair,
+        devices_config: DevicesConfig,
+        trusted_devices_config: TrustedDevicesConfig,
+        direct_address_cache: DirectAddressCache,
+    ) -> Result<Self> {
+        let launcher = ServiceLauncher {
+            executable: env::current_exe()
+                .map_err(|e| anyhow::anyhow!("Failed to resolve current executable: {e}"))?,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            task_request: _args.start_with_tasks,
+        };
+        Self::start_node(
+            launcher,
+            config,
+            keypair,
+            devices_config,
+            trusted_devices_config,
+            direct_address_cache,
+        )
+        .await
+    }
+
+    async fn start_node(
+        launcher: ServiceLauncher,
         config: FungiConfig,
         keypair: Keypair,
         devices_config: DevicesConfig,
@@ -132,7 +176,7 @@ impl FungiDaemon {
         .await?;
         let mut starting = StartingSwarm(Some(swarm_task));
         let control = match Self::start_control(
-            args,
+            launcher,
             config,
             swarm_control,
             state,
@@ -158,7 +202,7 @@ impl FungiDaemon {
     }
 
     async fn start_control(
-        _args: DaemonArgs,
+        launcher: ServiceLauncher,
         config: FungiConfig,
         swarm_control: SwarmControl,
         state: State,
@@ -186,13 +230,19 @@ impl FungiDaemon {
             .join("runtime");
         let runtime_control = RuntimeControl::new(
             runtime_root,
-            env::current_exe()
-                .map_err(|e| anyhow::anyhow!("Failed to resolve current executable: {e}"))?,
+            launcher.executable,
             fungi_home.clone(),
             fungi_home.join("services"),
             config.runtime.allowed_host_paths.clone(),
             config.runtime.wasmtime_enabled() && wasmtime_runtime_supported(),
         )?;
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let pending = match launcher.task_request {
+            Some(request) => Some(runtime_control.prepare_task_start(&request, &fungi_home)?),
+            None => None,
+        };
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let mut rollback = RestoringWorkers(pending.as_ref().map(|_| runtime_control.clone()));
         runtime_control.restore_persisted_state().await?;
         let service_discovery_control =
             ServiceDiscoveryControl::new(swarm_control.clone(), runtime_control.clone());
@@ -212,7 +262,13 @@ impl FungiDaemon {
             runtime_control.clone(),
             tcp_tunneling_control.clone(),
         );
-        service_control_protocol_control.start()?;
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let defer_control = pending.is_some();
+        #[cfg(not(all(target_os = "linux", feature = "experimental-service-tasks")))]
+        let defer_control = false;
+        if !defer_control {
+            service_control_protocol_control.start()?;
+        }
 
         let service_access =
             ServiceAccesses::new(fungi_home.clone(), tcp_tunneling_control.clone());
@@ -242,6 +298,15 @@ impl FungiDaemon {
         });
 
         restore_local_service_endpoint_listeners(&control).await?;
+        // Ordinary restore must finish first. It treats listener errors as warnings.
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if let Some(request) = pending {
+            let services = control.services();
+            let runtime = services.runtime();
+            let name = runtime.start_approved_task(request).await?;
+            publish_task_service(runtime, services, &name).await?;
+            rollback.0 = None;
+        }
         Ok(control)
     }
 
@@ -256,6 +321,12 @@ impl FungiDaemon {
     }
 
     pub async fn shutdown(mut self) {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if let Some(worker) = self.control.services().runtime().take_task_worker()
+            && let Err(error) = worker.terminate().await
+        {
+            log::warn!("Failed to reap task service during shutdown: {error}");
+        }
         abort_and_join_task(&mut self.swarm_task).await;
         abort_and_join_task(&mut self.direct_address_cache_manager_task).await;
     }
@@ -263,6 +334,9 @@ impl FungiDaemon {
 
 impl Drop for FungiDaemon {
     fn drop(&mut self) {
+        // The worker uses kill_on_drop. Cloned controls must not extend the grant.
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        drop(self.control.services().runtime().take_task_worker());
         abort_task(&self.swarm_task);
         abort_task(&self.direct_address_cache_manager_task);
     }
@@ -289,6 +363,25 @@ fn abort_task(task: &Option<JoinHandle<()>>) {
     if let Some(task) = task {
         task.abort();
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+async fn publish_task_service(
+    runtime: &RuntimeControl,
+    services: &Services,
+    name: &str,
+) -> Result<()> {
+    let result =
+        crate::service_endpoints::bind_task_listeners(runtime, services.tcp_tunneling(), name)
+            .await
+            .and_then(|()| services.service_control().start());
+    if let Err(error) = result {
+        if let Err(cleanup) = runtime.stop_by_name(name).await {
+            return Err(error.context(format!("failed to stop task service: {cleanup}")));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Restores listeners for services running on this device. This path performs no remote refresh.
@@ -491,6 +584,9 @@ fn apply_listen(swarm: &mut TSwarm, config: &FungiConfig) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_tests;
 
 #[cfg(test)]
 mod tests {
