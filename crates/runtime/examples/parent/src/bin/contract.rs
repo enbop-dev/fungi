@@ -55,6 +55,38 @@ async fn streams() {
     assert!(matches!(task.child.wait().await, ExitStatus::Exited(0)));
 }
 
+async fn pipeline() {
+    for cancel in [false, true] {
+        let (mut writer, reader) = wit_stream::new();
+        let first = spawn(CHILD.into(), vec![], Some(reader)).await.unwrap();
+        let mut second = spawn(CHILD.into(), vec![], Some(first.stdout))
+            .await
+            .unwrap();
+        let relay = async {
+            if cancel {
+                // Keep stdin open. Cancelling the producer must deliver EOF to the consumer.
+                assert!(writer.write_all(vec![b'\n']).await.is_empty());
+                assert_eq!(second.stdout.next().await, Some(b'\n'));
+                first.child.cancel();
+                assert!(matches!(first.child.wait().await, ExitStatus::Cancelled));
+                assert!(second.stdout.collect().await.is_empty());
+            } else {
+                let payload: Vec<_> = (0..40 * 1024).flat_map(u32::to_le_bytes).collect();
+                let input = payload.clone();
+                let send = async move {
+                    assert!(writer.write_all(input).await.is_empty());
+                };
+                let (_, out) = join(send, second.stdout.collect()).await;
+                assert_eq!(out, payload);
+                assert!(matches!(first.child.wait().await, ExitStatus::Exited(0)));
+            }
+        };
+        let (_, err1, err2) = join3(relay, first.stderr.collect(), second.stderr.collect()).await;
+        assert!(err1.is_empty() && err2.is_empty());
+        assert!(matches!(second.child.wait().await, ExitStatus::Exited(0)));
+    }
+}
+
 async fn nonzero_exit() {
     let task = spawn(CHILD.into(), vec!["--fail".into()], None)
         .await
@@ -149,6 +181,7 @@ fn main() {
         join(arguments(), filesystem()).await;
         filesystem().await;
         streams().await;
+        pipeline().await;
         nonzero_exit().await;
         trap().await;
         cancellation().await;

@@ -60,6 +60,10 @@ Host and parent bindings share the [same WIT world](wit/world.wit).
 The [test component](examples/parent/src/bin/contract.rs) checks filesystem
 inheritance across mounts, environment isolation, path errors, arguments, a
 160 KiB stdio round trip, nonzero exit, traps, repeated waits and cancellation.
+It also passes one child's stdout directly to the next child's stdin. The
+parent sends 160 KiB of binary data while draining the final output and both
+error streams. A second run checks that cancelling the producer delivers EOF
+to the consumer even while the parent keeps the producer's stdin open.
 The deliberate child trap logs a failure on the host before the final success message.
 
 ```sh
