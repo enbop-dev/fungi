@@ -78,7 +78,7 @@ jobs:
         export FUNGI_TEST_GUESTS="$PWD/target/service-guests"
         examples=crates/runtime/examples/Cargo.toml
         cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip2 -p task-example-child
-        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin task-echo --bin contract
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin task-echo --bin contract --bin tool-service
         data_dir=$(mktemp -d)
         printf 'shared input\n' > "$data_dir/input.txt"
         timeout 90 target/debug/fungi run --tasks --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
