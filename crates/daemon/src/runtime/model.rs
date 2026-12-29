@@ -10,8 +10,24 @@ pub enum RuntimeKind {
     External,
 }
 
+/// Capabilities requested by the guest. A request never authorizes a launch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServicePermissions {
+    #[serde(default)]
+    pub tasks: bool,
+}
+
+impl ServicePermissions {
+    pub(super) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceManifest {
+    #[serde(default, skip_serializing_if = "ServicePermissions::is_empty")]
+    pub permissions: ServicePermissions,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition_id: Option<String>,

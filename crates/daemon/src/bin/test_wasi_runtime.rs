@@ -58,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: args.name.clone(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,

@@ -65,7 +65,8 @@ publish:
 ## Field rules
 
 - `fungi` must equal `service/v1`; `id` must be non-empty; `publish` needs at least one entry.
-- `run` accepts `provider: wasmtime`, `source`, `args`, `env`, and `mounts`.
+- `run` accepts `provider: wasmtime`, `source`, `args`, `env`, `mounts`, and `permissions`.
+- `run.permissions.tasks: true` requests access to the task interface. It defaults to false. Stop the service before adding this request. Applying a manifest never grants access. Ordinary start and automatic restore cannot launch a service that requires tasks. Older nodes reject the new field.
 - Each mount contains `from` and runtime-side `to`.
 - Prefer `$fungi.service.data` for private persistent app data and `$fungi.service.artifacts` for service artifacts. `$fungi.workspace` exposes the user's Fungi workspace; `$fungi.root` is broader and requires special care.
 - Each publish entry contains `tcp.port` greater than zero and optional `client` metadata.

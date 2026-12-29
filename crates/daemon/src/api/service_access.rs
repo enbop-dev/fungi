@@ -474,6 +474,7 @@ mod tests {
             .map(|(_, port)| *port)
             .expect("test manifest requires at least one port");
         ServiceManifest {
+            permissions: Default::default(),
             name: service_name.to_string(),
             definition_id: None,
             runtime: RuntimeKind::External,

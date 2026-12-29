@@ -681,6 +681,7 @@ mod tests {
         let mut store = ServiceStateStore::load(services_root.clone()).unwrap();
 
         let manifest = ServiceManifest {
+            permissions: Default::default(),
             name: "demo".into(),
             definition_id: Some("demo-definition".into()),
             runtime: RuntimeKind::Wasmtime,
@@ -751,6 +752,7 @@ mod tests {
         let mut store = ServiceStateStore::load(services_root.clone()).unwrap();
 
         let manifest = ServiceManifest {
+            permissions: Default::default(),
             name: "demo".into(),
             definition_id: None,
             runtime: RuntimeKind::Wasmtime,

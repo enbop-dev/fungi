@@ -152,6 +152,9 @@ impl RuntimeControl {
             .as_ref()
             .map(|service| service.desired_state)
             .unwrap_or(DesiredServiceState::Stopped);
+        if manifest.permissions.tasks && desired_state == DesiredServiceState::Running {
+            bail!("stop the service before applying a manifest that requests tasks");
+        }
         let previous_runtime = previous_manifest
             .as_ref()
             .map(|manifest| manifest.runtime)
@@ -704,7 +707,9 @@ impl RuntimeControl {
             .persisted_services()
             .into_iter()
             .filter_map(|service| {
-                (service.desired_state == DesiredServiceState::Running).then_some(service.manifest)
+                (service.desired_state == DesiredServiceState::Running
+                    && !service.manifest.permissions.tasks)
+                    .then_some(service.manifest)
             })
             .collect()
     }

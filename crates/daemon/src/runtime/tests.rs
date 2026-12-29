@@ -26,6 +26,7 @@ fn ensure_manifest_mount_dirs_creates_missing_host_paths() {
     let temp_dir = TempDir::new().unwrap();
     let mount_path = temp_dir.path().join("nested/data");
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "mount-test".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -86,6 +87,7 @@ async fn wasmtime_provider_runs_fake_launcher_and_collects_logs() {
         vec![temp_dir.path().to_path_buf()],
     );
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "demo-service".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -168,6 +170,7 @@ fn wasmtime_tcp_entry_runs_command_with_network_permissions() {
     let temp_dir = TempDir::new().unwrap();
     let component = temp_dir.path().join("demo.wasm");
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "tcp-service".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -251,6 +254,7 @@ fn wasmtime_command_android_home_override_matches_target_behavior() {
     let temp_dir = TempDir::new().unwrap();
     let component = temp_dir.path().join("demo.wasm");
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "android-home".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -302,6 +306,7 @@ fn wasmtime_command_without_tcp_ports_omits_network_permissions() {
     let temp_dir = TempDir::new().unwrap();
     let component = temp_dir.path().join("demo.wasm");
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "http-service".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -834,6 +839,7 @@ async fn wasmtime_provider_downloads_remote_component() {
         vec![temp_dir.path().to_path_buf()],
     );
     let manifest = ServiceManifest {
+        permissions: Default::default(),
         name: "download-service".into(),
         definition_id: None,
         runtime: RuntimeKind::Wasmtime,
@@ -1802,6 +1808,7 @@ async fn spawn_http_server(body: Vec<u8>) -> TestHttpServer {
 
 fn existing_tcp_manifest(name: &str, host: &str, port: u16) -> ServiceManifest {
     ServiceManifest {
+        permissions: Default::default(),
         name: name.to_string(),
         definition_id: None,
         runtime: RuntimeKind::External,
@@ -1840,4 +1847,139 @@ publish:
 "#,
         component.display()
     )
+}
+
+#[test]
+fn service_permissions_are_strict_and_preserved_when_renaming() -> Result<()> {
+    let temp = TempDir::new()?;
+    let home = temp.path();
+    let yaml = r#"fungi: service/v1
+id: worker
+run:
+  provider: wasmtime
+  source: {file: app.wasm}
+publish:
+  main: {tcp: {port: 8080}}
+"#;
+    let parse = |s: &str| parse_service_manifest_yaml(s, home, home);
+    let manifest = parse(yaml)?;
+    assert!(!manifest.permissions.tasks);
+    assert!(!service_manifest_to_yaml(&manifest)?.contains("permissions:"));
+    let request = |value: &str| yaml.replace("run:", &format!("run:\n  permissions: {value}"));
+    let renamed = service_manifest_with_instance_name(&request("{tasks: true}"), "second")?;
+    let requested = parse(&renamed)?;
+    assert_eq!(requested.name, "second");
+    assert!(requested.permissions.tasks);
+    assert_eq!(parse(&service_manifest_to_yaml(&requested)?)?, requested);
+    assert_eq!(parse(&request("{tasks: false}"))?, manifest);
+    for invalid in [
+        "{tasks: yes}",
+        "{task: true}",
+        "{tasks: true, grant: true}",
+        "[tasks]",
+    ] {
+        assert!(parse(&request(invalid)).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn requesting_tasks_never_grants_them_or_replaces_a_running_service() -> Result<()> {
+    let temp = TempDir::new()?;
+    let home = temp.path();
+    fs::write(home.join("app.wasm"), b"component")?;
+    let mut manifest = parse_service_manifest_yaml(
+        "fungi: service/v1\nid: worker\nrun:\n  provider: wasmtime\n  source: {file: app.wasm}\npublish:\n  main: {tcp: {port: 8080}}\n",
+        home,
+        home,
+    )?;
+    let launcher = create_fake_launcher(home)?;
+    let open = || {
+        RuntimeControl::new(
+            home.join("runtime"),
+            launcher.clone(),
+            home.into(),
+            home.join("services"),
+            vec![home.into()],
+            true,
+        )
+    };
+    let control = open()?;
+    control.apply(&manifest).await?;
+    control.start_by_name("worker").await?;
+    manifest.permissions.tasks = true;
+    let error = control.apply(&manifest).await.unwrap_err();
+    assert!(error.to_string().contains("stop the service"));
+    assert!(control.inspect_by_name("worker").await?.status.is_running());
+    control.stop_by_name("worker").await?;
+    control.apply(&manifest).await?;
+    drop(control);
+
+    let restored = open()?;
+    restored.restore_persisted_state().await?;
+    assert!(
+        restored
+            .get_service_manifest("worker")
+            .unwrap()
+            .permissions
+            .tasks
+    );
+    let error = restored.start_by_name("worker").await.unwrap_err();
+    assert!(error.to_string().contains("local authorization"));
+    assert!(restored.desired_running_service_manifests().is_empty());
+    assert!(
+        !restored
+            .inspect_by_name("worker")
+            .await?
+            .status
+            .is_running()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restore_skips_task_requests_even_with_stale_running_intent() -> Result<()> {
+    let temp = TempDir::new()?;
+    let home = temp.path();
+    fs::write(home.join("app.wasm"), b"component")?;
+    let services = home.join("services");
+    let mut saved = crate::service_state::ServiceStateStore::load(services.clone())?;
+    for (name, port, tasks) in [("plain", 8080, false), ("worker", 8081, true)] {
+        let manifest = parse_service_manifest_yaml(
+            &format!(
+                r#"fungi: service/v1
+id: {name}
+run:
+  provider: wasmtime
+  source: {{file: app.wasm}}
+  permissions: {{tasks: {tasks}}}
+publish:
+  main: {{tcp: {{port: {port}}}}}
+"#
+            ),
+            home,
+            home,
+        )?;
+        saved.upsert_service_with_local_service_id(
+            &manifest,
+            DesiredServiceState::Running,
+            None,
+        )?;
+    }
+    let control = RuntimeControl::new(
+        home.join("runtime"),
+        create_fake_launcher(home)?,
+        home.into(),
+        services,
+        vec![home.into()],
+        true,
+    )?;
+    control.restore_persisted_state().await?;
+    assert!(control.inspect_by_name("plain").await?.status.is_running());
+    assert!(!control.inspect_by_name("worker").await?.status.is_running());
+    let listeners = control.desired_running_service_manifests();
+    assert_eq!(listeners.len(), 1);
+    assert_eq!(listeners[0].name, "plain");
+    control.stop_by_name("plain").await?;
+    Ok(())
 }

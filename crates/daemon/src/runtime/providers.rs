@@ -385,6 +385,10 @@ impl WasmtimeRuntimeProvider {
             return Ok(());
         }
 
+        if state.manifest.permissions.tasks {
+            bail!("service requires explicit local authorization for tasks");
+        }
+
         let mut command = build_wasmtime_command(&self.launcher_path, &self.fungi_home, state)?;
         let stdout = OpenOptions::new()
             .create(true)

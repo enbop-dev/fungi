@@ -118,6 +118,7 @@ pub fn service_manifest_to_yaml(manifest: &ServiceManifest) -> Result<String> {
                 file: Some(component.display().to_string()),
                 ..FungiServiceSource::default()
             },
+            permissions: manifest.permissions,
             args: manifest.command.clone(),
             env: manifest.env.clone(),
             mounts: manifest_mounts_to_fungi(&manifest.mounts),
@@ -128,10 +129,14 @@ pub fn service_manifest_to_yaml(manifest: &ServiceManifest) -> Result<String> {
                 url: Some(url.clone()),
                 ..FungiServiceSource::default()
             },
+            permissions: manifest.permissions,
             args: manifest.command.clone(),
             env: manifest.env.clone(),
             mounts: manifest_mounts_to_fungi(&manifest.mounts),
         }),
+        ServiceSource::ExistingTcp { .. } if !manifest.permissions.is_empty() => {
+            bail!("existing TCP services cannot request runtime permissions")
+        }
         ServiceSource::ExistingTcp { .. } => None,
     };
 
@@ -255,6 +260,8 @@ struct FungiServiceDocument {
 struct FungiServiceRun {
     provider: FungiServiceProvider,
     source: FungiServiceSource,
+    #[serde(default, skip_serializing_if = "ServicePermissions::is_empty")]
+    permissions: ServicePermissions,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     args: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -457,7 +464,7 @@ impl FungiServiceDocument {
             publish,
         } = self;
 
-        let (runtime_and_source, env, mounts, command) = match run {
+        let (runtime_and_source, env, mounts, command, permissions) = match run {
             Some(run) => {
                 let runtime_and_source = parse_fungi_run(&run, &publish, base_dir, path_roots)?;
                 let env = run.env;
@@ -469,13 +476,14 @@ impl FungiServiceDocument {
                         runtime_path: mount.to,
                     })
                     .collect();
-                (runtime_and_source, env, mounts, run.args)
+                (runtime_and_source, env, mounts, run.args, run.permissions)
             }
             None => (
                 parse_fungi_existing_tcp_run(&publish)?,
                 BTreeMap::new(),
                 Vec::new(),
                 Vec::new(),
+                ServicePermissions::default(),
             ),
         };
 
@@ -487,6 +495,7 @@ impl FungiServiceDocument {
         let expose = parse_fungi_publish_expose(&publish)?;
 
         Ok(ServiceManifest {
+            permissions,
             name: service_name,
             definition_id: Some(definition_id),
             runtime: runtime_and_source.runtime,
