@@ -1,11 +1,9 @@
 use fungi_stream::IncomingStreams;
 use futures::StreamExt;
 use libp2p::Stream;
-use parking_lot::Mutex;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use thiserror::Error;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tokio_util::sync::CancellationToken;
 
@@ -28,45 +26,22 @@ pub async fn listen_p2p_to_port(
     target_addr: SocketAddr,
     cancellation_token: CancellationToken,
 ) -> Result<()> {
-    // Store active connection tasks for graceful shutdown
-    let active_tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
-    let active_tasks_for_cleanup = active_tasks.clone();
-
+    // Removing a rule can abort this loop. Dropping the set aborts its connections too.
+    let mut connections = JoinSet::new();
     loop {
         tokio::select! {
-            stream_result = incomings.next() => {
-                match stream_result {
-                        Some(incoming_stream) => {
-                            let peer_id = incoming_stream.peer_id;
-                            let stream = incoming_stream.stream;
-                        log::debug!("Received stream from {peer_id:?}");
-
-                        let task = tokio::spawn(handle_incoming_stream(stream, target_addr));
-                        active_tasks.lock().push(task);
-
-                        // Clean up completed tasks
-                        active_tasks.lock().retain(|task| !task.is_finished());
-                    }
-                    None => {
-                        log::debug!("Stream listener closed");
-                        break;
-                    }
-                }
-            }
-            _ = cancellation_token.cancelled() => {
-                log::info!("Received cancellation signal, shutting down P2P to port listener");
-                break;
+            biased;
+            _ = cancellation_token.cancelled() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            incoming = incomings.next() => {
+                let Some(incoming) = incoming else { break };
+                log::debug!("Received stream from {:?}", incoming.peer_id);
+                let connection = handle_incoming_stream(incoming.stream, target_addr);
+                connections.spawn(cancellation_token.clone().run_until_cancelled_owned(connection));
             }
         }
     }
-
-    // Cancel all active tasks
-    let tasks = std::mem::take(&mut *active_tasks_for_cleanup.lock());
-    for task in tasks {
-        task.abort();
-        let _ = task.await;
-    }
-
+    connections.shutdown().await;
     log::debug!("P2P to port listener stopped gracefully");
     Ok(())
 }
