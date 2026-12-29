@@ -322,8 +322,12 @@ impl FungiDaemon {
 
     pub async fn shutdown(mut self) {
         #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-        if let Some(worker) = self.control.services().runtime().take_task_worker()
-            && let Err(error) = worker.terminate().await
+        if let Err(error) = self
+            .control
+            .services()
+            .runtime()
+            .shutdown_task_worker()
+            .await
         {
             log::warn!("Failed to reap task service during shutdown: {error}");
         }

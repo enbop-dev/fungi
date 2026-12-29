@@ -239,6 +239,20 @@ publish:
     stopped();
     host.stop_gracefully();
 
+    // Stopping locally while the P3 service owns a live P2 child must join
+    // the root task in the worker, not just kill the process.
+    let host = launch();
+    let address = forward("echo@b");
+    let active = echo(&address);
+    assert!(!logs(&b, "echo").contains("WASI service task cancelled"));
+    run_cli(&b, ["service", "stop", "echo"]);
+    closed(active);
+    assert!(logs(&b, "echo").contains("WASI service task cancelled"));
+    check_unpublished(port, &address);
+    denied(&b, "echo");
+    denied(&a, "echo@b");
+    host.stop_gracefully();
+
     let host = launch();
     let address = forward("echo@b");
     let active = echo(&address);

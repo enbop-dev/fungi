@@ -46,14 +46,12 @@ pub(crate) struct ServiceProcess {
     // Drop the kill-on-drop worker before releasing its pinned descriptors.
     pub(super) child: Child,
     tasks: Option<TaskLaunch>,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    monitor: Option<task_worker::Monitor>,
 }
 
 #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-impl ServiceProcess {
-    pub(crate) async fn terminate(mut self) -> std::io::Result<()> {
-        self.child.kill().await
-    }
-}
+mod task_worker;
 
 pub(crate) struct WasmtimeServiceState {
     pub(crate) manifest: ServiceManifest,
@@ -444,35 +442,6 @@ impl WasmtimeRuntimeProvider {
         Ok(())
     }
 
-    // Arm the notification before publishing the worker. If pidfd_open fails,
-    // the unregistered kill-on-drop child is dropped by start_process.
-    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-    fn watch_task_exit(&self, name: String, child: &Child) -> Result<()> {
-        use rustix::process::{Pid, PidfdFlags, pidfd_open};
-        use tokio::io::unix::AsyncFd;
-
-        let pid = child
-            .id()
-            .and_then(|id| Pid::from_raw(id as i32))
-            .context("missing worker PID")?;
-        let exit = AsyncFd::new(pidfd_open(pid, PidfdFlags::empty())?)?;
-        let weak = Arc::downgrade(&self.services);
-        tokio::spawn(async move {
-            if let Err(error) = exit.readable().await {
-                log::warn!("Failed to monitor task service: {error}");
-                return;
-            }
-            if let Some(services) = weak.upgrade()
-                && let Some(state) = services.lock().get_mut(&name)
-                && state.child.as_ref().is_some_and(|p| p.tasks.is_some())
-                && let Err(error) = refresh_child_state(state)
-            {
-                log::warn!("Failed to reap task service: {error}");
-            }
-        });
-        Ok(())
-    }
-
     /// Returns true for a one-shot process whose desired state must stay stopped.
     pub(super) fn start_process(&self, handle: &str, tasks: Option<TaskLaunch>) -> Result<bool> {
         let mut services = self.services.lock();
@@ -523,15 +492,25 @@ impl WasmtimeRuntimeProvider {
             .context("Failed to spawn fungi WASI process")?;
         let once = tasks.is_some();
         #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-        if once {
-            self.watch_task_exit(handle.to_owned(), &child)?;
-        }
-        state.child = Some(ServiceProcess { child, tasks });
+        let monitor = once
+            .then(|| self.watch_task_exit(handle.to_owned(), &child))
+            .transpose()?;
+        state.child = Some(ServiceProcess {
+            child,
+            tasks,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            monitor,
+        });
         state.last_exit_code = None;
         Ok(once)
     }
 
     pub async fn stop(&self, handle: &str) -> Result<()> {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if self.stop_task_worker(Some(handle)).await? {
+            return Ok(());
+        }
+
         let mut child = {
             let mut services = self.services.lock();
             let state = services

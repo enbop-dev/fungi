@@ -7,8 +7,28 @@ pub struct RunArgs {
     #[arg(long)]
     pub tasks: bool,
 
+    // Reserved for the daemon worker. This never enables the task imports by itself.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long, hide = true, requires = "tasks")]
+    pub task_worker: bool,
+
     #[command(flatten)]
     pub command: RunCommand,
+}
+
+impl RunArgs {
+    pub async fn execute_with_tasks(self) -> wasmtime::Result<()> {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if self.task_worker {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut terminate = signal(SignalKind::terminate())?;
+            return fungi_runtime::service::run(run_with_tasks(self.command), async {
+                terminate.recv().await;
+            })
+            .await;
+        }
+        run_with_tasks(self.command).await
+    }
 }
 
 /// Use Wasmtime's normal CLI setup, adding the task imports before instantiation.

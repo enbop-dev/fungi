@@ -145,10 +145,13 @@ async fn wait_reaped(pid: u32) -> Result<()> {
 
 #[tokio::test]
 async fn task_worker_ends_with_daemon_even_if_control_survives() -> Result<()> {
-    for graceful in [true, false] {
+    for (graceful, pending_stop) in [(true, false), (false, false), (true, true), (false, true)] {
         let temp = tempfile::tempdir()?;
         let home = temp.path();
         let (_, launcher) = stage(home).await?;
+        if pending_stop {
+            ignore_termination(&launcher.executable)?;
+        }
         let mut config = FungiConfig::apply_from_dir(home)?;
         config.network.listen_tcp_port = reserve_ephemeral_port();
         config.network.relay_enabled = false;
@@ -165,13 +168,21 @@ async fn task_worker_ends_with_daemon_even_if_control_survives() -> Result<()> {
         let pid = worker_pid(home, "worker").await?;
         let tcp = control.services().tcp_tunneling();
         assert_eq!(tcp.get_listening_rules().len(), 2);
+        // A suspended caller must not take the worker out of daemon supervision.
+        let runtime = control.services().runtime();
+        let mut stop = Box::pin(runtime.stop_by_name("worker"));
+        if pending_stop {
+            assert!(futures::poll!(&mut stop).is_pending());
+        }
         if graceful {
             daemon.shutdown().await;
+            assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
         } else {
             drop(daemon);
         }
         assert!(tcp.get_listening_rules().is_empty());
         wait_reaped(pid).await?;
+        drop(stop);
         assert!(
             !control
                 .services()
@@ -214,5 +225,28 @@ async fn failed_task_start_reaps_restored_workers_without_changing_running_inten
         ServiceStateStore::load(store)?.desired_state("plain"),
         Some(DesiredServiceState::Running)
     );
+    Ok(())
+}
+
+fn ignore_termination(launcher: &Path) -> Result<()> {
+    fs::write(
+        launcher,
+        "#!/bin/sh\ntrap '' TERM\necho $$\nexec sleep 30\n",
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unresponsive_worker_is_killed_after_the_stop_deadline() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let (runtime, launcher) = stage(home).await?;
+    ignore_termination(&launcher.executable)?;
+    let pending = runtime.prepare_task_start(&launcher.task_request.unwrap(), home)?;
+    runtime.start_approved_task(pending).await?;
+    let pid = worker_pid(home, "worker").await?;
+    tokio::time::timeout(Duration::from_secs(5), runtime.stop_by_name("worker")).await??;
+    wait_reaped(pid).await?;
+    assert!(!runtime.inspect_by_name("worker").await?.status.is_running());
     Ok(())
 }

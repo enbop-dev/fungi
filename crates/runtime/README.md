@@ -151,6 +151,15 @@ FUNGI_TEST_GUESTS="$guests" cargo test --locked -p fungi --features experimental
   --test cli_smoke -- --ignored --exact service_tasks::one_shot_service_lifecycle
 ```
 
+The launcher runs the approved root command as a managed task in its own
+worker process. On `service stop`, replacement or orderly daemon shutdown,
+it withdraws that launch's listeners and requests cancellation via SIGTERM
+using the worker's pidfd. The worker waits for the root task to finish
+cancelling. Dropping the root store requests cancellation of its children.
+The daemon kills and reaps a worker that does not exit within one second,
+including a guest that cannot yield. A daemon crash still triggers the
+worker's parent-death signal. Ordinary services keep their existing launcher.
+
 The experimental launcher retires its published listeners on worker exit.
 This cleanup is asynchronous. Wait for shutdown before reusing the port.
 Ordinary services with running intent can retain their forwarding rules after

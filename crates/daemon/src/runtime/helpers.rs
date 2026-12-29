@@ -226,7 +226,10 @@ pub(super) fn build_wasmtime_command(
     let (component, mounts) = match tasks {
         Some(launch) => {
             #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
-            launch.bind_to_daemon(&mut command);
+            {
+                launch.bind_to_daemon(&mut command);
+                command.arg("--task-worker");
+            }
             command.arg("--tasks").stdin(std::process::Stdio::null());
             (&launch.component, &launch.mounts)
         }
@@ -282,6 +285,10 @@ pub(crate) fn refresh_child_state(state: &mut WasmtimeServiceState) -> Result<()
             .context("Failed to query fungi WASI process status")?
     {
         state.last_exit_code = status.code();
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if child.was_stopped() {
+            state.last_exit_code = None;
+        }
         state.child = None;
     }
     Ok(())

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+experimental-service-tasks = []
+
 [dependencies]
 bytes = { workspace = true }
 cap-primitives = { workspace = true }

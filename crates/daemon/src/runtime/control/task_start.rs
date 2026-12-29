@@ -111,6 +111,10 @@ impl RuntimeControl {
         Ok(approved.manifest.name)
     }
 
+    pub(crate) async fn shutdown_task_worker(&self) -> Result<()> {
+        self.wasmtime.stop_task_worker(None).await.map(|_| ())
+    }
+
     pub(crate) fn take_task_worker(&self) -> Option<crate::runtime::providers::ServiceProcess> {
         self.wasmtime.take_task_worker()
     }

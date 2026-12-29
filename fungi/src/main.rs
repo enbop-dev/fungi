@@ -24,7 +24,7 @@ fn main() -> Result<()> {
                     )
                 })?;
             let result = if c.tasks {
-                block_on(fungi_run::run_with_tasks(c.command))
+                block_on(c.execute_with_tasks())
             } else {
                 c.command.execute()
             };
