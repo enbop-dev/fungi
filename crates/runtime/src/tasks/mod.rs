@@ -53,18 +53,44 @@ fn valid_guest_path(path: &str) -> bool {
 
 struct TaskHost {
     loader: Arc<Mutex<Loader>>,
-    filesystem: WasiFilesystemCtx,
+    filesystem: Option<WasiFilesystemCtx>,
     slots: Arc<Semaphore>,
 }
 
 /// Register tasks on the parent's linker and keep their state in its WASI table.
 /// Call this once for the store whose preopens should be inherited.
 pub fn add_to_linker<T: WasiView + 'static>(linker: &mut Linker<T>, parent: &mut T) -> Result<()> {
+    add_to_linker_with_filesystem(linker, parent, ChildFilesystem::Inherit)
+}
+
+/// Filesystem access for every task started by one parent.
+#[derive(Clone, Copy)]
+pub enum ChildFilesystem {
+    /// Copy all of the parent's directory grants, including write permissions.
+    Inherit,
+    /// The loader still uses the parent's grants. The child gets no preopens.
+    None,
+}
+
+/// Register the task interface with a host-selected child filesystem policy.
+/// Register once per parent store. A different policy requires a fresh store.
+pub fn add_to_linker_with_filesystem<T: WasiView + 'static>(
+    linker: &mut Linker<T>,
+    parent: &mut T,
+    policy: ChildFilesystem,
+) -> Result<()> {
     let view = parent.ctx();
+    wasmtime::ensure!(
+        !view.table.iter_mut().any(|entry| entry.is::<TaskHost>()),
+        "task host is already registered for this store"
+    );
     let filesystem = view.ctx.filesystem();
     let host = TaskHost {
         loader: Arc::new(Mutex::new(Loader::new(filesystem)?)),
-        filesystem: filesystem.clone(),
+        filesystem: match policy {
+            ChildFilesystem::Inherit => Some(filesystem.clone()),
+            ChildFilesystem::None => None,
+        },
         slots: Arc::new(Semaphore::new(MAX_TASKS)),
     };
     view.table.push(host)?;
@@ -174,7 +200,9 @@ impl<T> tasks::HostWithStore<T> for HasSelf<ResourceTable> {
             wasi.stdout(out).stderr(err);
 
             let mut wasi = wasi.build();
-            *wasi.filesystem() = filesystem;
+            if let Some(grants) = filesystem {
+                *wasi.filesystem() = grants;
+            }
             let handle = Handle::launch(async move {
                 let code = executable.run(wasi).await;
                 // The P2 output adapters buffer writes. Flush before closing the streams.
@@ -276,6 +304,30 @@ mod tests {
     use super::*;
     use std::{future::pending, time::Duration};
     use tokio::{sync::oneshot, time::timeout};
+
+    #[test]
+    fn reject_duplicate_registration_on_the_same_store() -> Result<()> {
+        struct Parent(WasiCtx, ResourceTable);
+        impl WasiView for Parent {
+            fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
+                wasmtime_wasi::WasiCtxView {
+                    ctx: &mut self.0,
+                    table: &mut self.1,
+                }
+            }
+        }
+        let engine = wasmtime::Engine::default();
+        let mut parent = Parent(WasiCtx::builder().build(), ResourceTable::new());
+        add_to_linker(&mut Linker::new(&engine), &mut parent)?;
+        let error = add_to_linker_with_filesystem(
+            &mut Linker::new(&engine),
+            &mut parent,
+            ChildFilesystem::None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("already registered"));
+        Ok(())
+    }
 
     #[test]
     fn task_implements_drop() {

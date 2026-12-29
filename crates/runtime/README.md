@@ -30,10 +30,17 @@ Host and parent bindings share the [same WIT world](wit/world.wit).
 
 - **Authority.** The parent can start any compatible command it can read under
   its WASI preopens. The [loader](src/tasks/loader.rs) uses the most specific
-  matching preopened directory handle. Children inherit **all** parent directory
-  grants, including write access. Each child gets its own Store, arguments and
-  stdio. Parent environment variables, network grants and the task interface
+  matching preopened directory handle. By default, children inherit **all**
+  parent directory grants, including write access. Each child gets its own
+  Store, arguments and stdio. Parent environment variables, network grants and the task interface
   stay with the parent.
+- **No child preopens.** Add `--no-task-preopens` alongside `--tasks` to
+  deny directory access to **every** child. The host still loads commands
+  through the parent's preopens and checks each file on every spawn. The
+  child receives a fresh WASI context with no preopened directories, no
+  inherited working directory and no parent environment. The parent can
+  still pass file contents through arguments and streams. This setting
+  does not restrict the parent or pin the contents of mutable mounts.
 - **Paths.** Pass an absolute guest path with nonempty segments, excluding
   `.`, `..`, backslashes and NUL. The child receives that path as `argv[0]`
   followed by the supplied arguments. Omitted stdin starts at EOF.
@@ -107,6 +114,11 @@ target/debug/fungi --fungi-dir "$node" daemon \
   --start-with-tasks "$local_id:$manifest_sha256:$component_sha256"
 ```
 
+For tools that only need streams, add `--no-task-preopens` to this
+daemon invocation. This choice belongs to the local operator. It is not
+a manifest field or a guest argument. It applies only to that launch.
+Include it on each new approval to keep child filesystems isolated.
+
 Granting tasks requires restarting the entire node. An invalid grant can
 prevent daemon startup. Each invocation authorizes just one service for one
 launch. Starting the daemon again with the flag creates a fresh grant.
@@ -121,7 +133,7 @@ The launcher checks the canonical saved manifest and snapshots the staged
 parent (up to 64 MiB). Use absolute, symlink-free host directories and named
 guest mounts such as `/demo`. The existing host path policy still applies.
 The mounted directories are pinned but their **contents remain mutable**.
-Every readable compatible command in those directories can run with all
+By default, any readable compatible command in those directories can run with all
 their write permissions. Use dedicated directories with trusted writers.
 A parent with a published TCP endpoint keeps its existing network access.
 The task host does not pass those network grants, environment or tasks

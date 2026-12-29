@@ -229,6 +229,9 @@ pub(super) fn build_wasmtime_command(
             {
                 launch.bind_to_daemon(&mut command);
                 command.arg("--task-worker");
+                if launch.no_task_preopens {
+                    command.arg("--no-task-preopens");
+                }
             }
             command.arg("--tasks").stdin(std::process::Stdio::null());
             (&launch.component, &launch.mounts)

@@ -84,6 +84,9 @@ jobs:
         timeout 90 target/debug/fungi run --tasks --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
           --dir "$data_dir::/data" --env PARENT_ONLY=yes \
           "$FUNGI_TEST_GUESTS/wasm32-wasip3/release/contract.wasm"
+        timeout 90 target/debug/fungi run --tasks --no-task-preopens --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
+          --dir "$data_dir::/data" --env PARENT_ONLY=yes --env CHECK_NO_PREOPENS=1 \
+          "$FUNGI_TEST_GUESTS/wasm32-wasip3/release/contract.wasm"
         cargo test --locked -p fungi -p fungi-daemon --features fungi/experimental-service-tasks \
           --lib --test cli_smoke --test allowlist_protocol_tests -- --include-ignored \
           service_tasks:: launch_uses_the_reviewed_bytes remote_start_cannot_carry trusted_peer_cannot_grant_tasks task_tests::

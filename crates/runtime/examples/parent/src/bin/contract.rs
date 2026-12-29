@@ -26,10 +26,13 @@ async fn arguments() {
 
 async fn filesystem() {
     assert_eq!(std::env::var("PARENT_ONLY").unwrap(), "yes");
-    let expected = std::fs::read("/data/input.txt").unwrap();
-    let task = spawn(CHILD.into(), vec!["--read".into()], None)
-        .await
-        .unwrap();
+    let input = std::fs::read("/data/input.txt").unwrap();
+    let (arg, expected) = if std::env::var_os("CHECK_NO_PREOPENS").is_some() {
+        ("--check-no-preopens", Vec::new())
+    } else {
+        ("--read", input)
+    };
+    let task = spawn(CHILD.into(), vec![arg.into()], None).await.unwrap();
     let (out, err, status) = join3(
         task.stdout.collect(),
         task.stderr.collect(),

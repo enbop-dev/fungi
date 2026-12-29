@@ -62,6 +62,11 @@ pub struct DaemonArgs {
     #[arg(long, value_name = "LOCAL_ID:MANIFEST_SHA256:COMPONENT_SHA256")]
     pub start_with_tasks: Option<String>,
 
+    /// Start this service's children without any preopened directories.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long, requires = "start_with_tasks")]
+    pub no_task_preopens: bool,
+
     #[clap(
         long,
         help = "Exit when stdin is closed (useful when running as a subprocess)"

@@ -57,6 +57,8 @@ struct ServiceLauncher {
     executable: PathBuf,
     #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
     task_request: Option<String>,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    no_task_preopens: bool,
 }
 
 #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
@@ -115,6 +117,8 @@ impl FungiDaemon {
                 .map_err(|e| anyhow::anyhow!("Failed to resolve current executable: {e}"))?,
             #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
             task_request: _args.start_with_tasks,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            no_task_preopens: _args.no_task_preopens,
         };
         Self::start_node(
             launcher,
@@ -238,7 +242,11 @@ impl FungiDaemon {
         )?;
         #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
         let pending = match launcher.task_request {
-            Some(request) => Some(runtime_control.prepare_task_start(&request, &fungi_home)?),
+            Some(request) => Some(runtime_control.prepare_task_start(
+                &request,
+                &fungi_home,
+                launcher.no_task_preopens,
+            )?),
             None => None,
         };
         #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]

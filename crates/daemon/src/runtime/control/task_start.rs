@@ -43,6 +43,7 @@ impl RuntimeControl {
         &self,
         request: &str,
         home: &Path,
+        no_task_preopens: bool,
     ) -> Result<PendingTaskStart> {
         let mut parts = request.split(':');
         let id = parts.next().unwrap_or_default();
@@ -84,7 +85,12 @@ impl RuntimeControl {
             "saved service definition does not match the reviewed manifest"
         );
         let component = paths.service_artifacts_dir(id).join("component.wasm");
-        let launch = pin_launch(&component, component_hash, &service.manifest.mounts)?;
+        let launch = pin_launch(
+            &component,
+            component_hash,
+            &service.manifest.mounts,
+            no_task_preopens,
+        )?;
         Ok(PendingTaskStart { service, launch })
     }
 
@@ -172,7 +178,12 @@ fn fd_path(file: &File) -> PathBuf {
     format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()).into()
 }
 
-fn pin_launch(path: &Path, digest: &str, mounts: &[ServiceMount]) -> Result<TaskLaunch> {
+fn pin_launch(
+    path: &Path,
+    digest: &str,
+    mounts: &[ServiceMount],
+    no_task_preopens: bool,
+) -> Result<TaskLaunch> {
     let source = open_direct(path, OFlags::RDONLY).context("open staged task service")?;
     ensure!(
         source.metadata()?.is_file(),
@@ -212,6 +223,7 @@ fn pin_launch(path: &Path, digest: &str, mounts: &[ServiceMount]) -> Result<Task
         component,
         mounts,
         _pins: pins,
+        no_task_preopens,
         retire: None,
     })
 }
@@ -234,7 +246,7 @@ mod tests {
             runtime_path: "/demo".into(),
         }];
         let digest = format!("{:x}", Sha256::digest(b"approved"));
-        let launch = pin_launch(&source, &digest, &mounts)?;
+        let launch = pin_launch(&source, &digest, &mounts, true)?;
         fs::write(&source, "replacement")?;
         let moved = tmp.path().join("moved");
         fs::rename(&directory, &moved)?;
@@ -246,7 +258,7 @@ mod tests {
             fs::read(launch.mounts[0].host_path.join("name"))?,
             b"original"
         );
-        assert!(pin_launch(&source, &digest, &mounts).is_err());
+        assert!(pin_launch(&source, &digest, &mounts, true).is_err());
         fs::write(&source, "approved")?;
         let link = tmp.path().join("alias");
         symlink(&directory, &link)?;
@@ -254,7 +266,7 @@ mod tests {
             host_path: link,
             runtime_path: "/demo".into(),
         };
-        assert!(pin_launch(&source, &digest, &[alias]).is_err());
+        assert!(pin_launch(&source, &digest, &[alias], false).is_err());
         Ok(())
     }
 }

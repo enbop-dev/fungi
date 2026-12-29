@@ -84,6 +84,17 @@ fn one_shot_service_lifecycle() {
         wat::parse_str(include_str!("../fixtures/task-import.wat")).unwrap(),
     )
     .unwrap();
+    for rejected in [
+        run_cli_result(
+            &b,
+            ["run", "--no-task-preopens", nested.to_str().unwrap()],
+            "",
+        ),
+        run_cli_result(&b, ["daemon", "--no-task-preopens"], ""),
+    ] {
+        assert!(!rejected.status.success() && rejected.stderr.contains("required"));
+    }
+    std::os::unix::fs::symlink(&child, tools.join("outside.wasm")).unwrap();
     // The same P2 command requires the task resource and links on a task host.
     run_cli(&b, ["run", "--tasks", nested.to_str().unwrap()]);
 
@@ -157,12 +168,16 @@ publish:
     });
     setup.stop_gracefully();
 
-    let launch = || {
+    let launch = |grant: &str, restricted: bool| {
         let previous = fs::read_to_string(b.join("runtime/wasmtime/echo/runtime.log"))
             .unwrap_or_default()
             .matches("task echo ready")
             .count();
-        let daemon = start_daemon_with_args(&b, &["--start-with-tasks", &grant]);
+        let mut args = vec!["--start-with-tasks", grant];
+        if restricted {
+            args.push("--no-task-preopens");
+        }
+        let daemon = start_daemon_with_args(&b, &args);
         wait_peer_id(&b);
         wait_for("task host and child isolation probes", || {
             logs(&b, "echo").matches("task echo ready").count() > previous
@@ -170,7 +185,7 @@ publish:
         stopped();
         daemon
     };
-    let host = launch();
+    let host = launch(&grant, false);
     let client = |node: &Path| {
         init_fungi_dir(node, 0, reserve_port());
         let daemon = start_daemon(node);
@@ -241,7 +256,7 @@ publish:
 
     // Stopping locally while the P3 service owns a live P2 child must join
     // the root task in the worker, not just kill the process.
-    let host = launch();
+    let host = launch(&grant, false);
     let address = forward("echo@b");
     let active = echo(&address);
     assert!(!logs(&b, "echo").contains("WASI service task cancelled"));
@@ -253,7 +268,7 @@ publish:
     denied(&a, "echo@b");
     host.stop_gracefully();
 
-    let host = launch();
+    let host = launch(&grant, false);
     let address = forward("echo@b");
     let active = echo(&address);
     run_cli(&a, ["service", "stop", "echo@b"]);
@@ -262,7 +277,7 @@ publish:
     denied(&a, "echo@b");
     host.stop_gracefully();
 
-    let mut host = launch();
+    let mut host = launch(&grant, false);
     let address = forward("echo@b");
     let active = echo(&address);
     host.kill_and_wait();
@@ -274,13 +289,13 @@ publish:
     check_unpublished(port, &address);
     plain.stop_gracefully();
 
-    let host = launch();
+    let host = launch(&grant, false);
     let address = forward("echo@b");
     let active = echo(&address);
     let replacement = fs::read_to_string(&path)
         .unwrap()
         .replace("[--tasks]", "[--tasks, --start-with-tasks, fake]");
-    fs::write(&path, replacement).unwrap();
+    fs::write(&path, &replacement).unwrap();
     run_cli(
         &a,
         [
@@ -316,9 +331,35 @@ publish:
     };
     reject(&grant, "reviewed manifest");
 
+    // The owner can deny all child preopens without denying the parent's
+    // access to its command. The guest checks cold and warm child launches.
+    let restricted = replacement.replace(
+        r#"CHECK_ISOLATION: "1""#,
+        r#"CHECK_ISOLATION: "1", CHECK_NO_PREOPENS: "1""#,
+    );
+    fs::write(&path, restricted).unwrap();
+    let host = start_daemon(&b);
+    wait_peer_id(&b);
+    run_cli(
+        &b,
+        ["service", "apply", "echo", "--yes", path.to_str().unwrap()],
+    );
+    host.stop_gracefully();
+
     let saved_hash = hash(&saved.join("service.yaml"));
     let staged = b.join("artifacts/services").join(id).join("component.wasm");
     let current = format!("{id}:{saved_hash}:{}", hash(&staged));
+    let host = launch(&current, true);
+    run_cli(&a, ["service", "start", "echo@b"]);
+    stopped();
+    let address = forward("echo@b");
+    let active = echo(&address);
+    run_cli(&b, ["service", "stop", "echo"]);
+    closed(active);
+    check_unpublished(port, &address);
+    denied(&a, "echo@b");
+    host.stop_gracefully();
+
     fs::copy(&child, &staged).unwrap();
     reject(&current, "staged component");
 

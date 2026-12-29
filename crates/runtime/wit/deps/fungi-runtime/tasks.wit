@@ -24,8 +24,9 @@ interface tasks {
     }
 
     /// Start a child and return its handle and outputs as soon as it is scheduled.
-    /// Use an absolute path in a preopened directory. The child inherits
-    /// the parent's filesystem access. The host supplies path as argv[0].
+    /// Use an absolute path in a parent preopen. The host supplies path as argv[0].
+    /// Children inherit the parent's preopens by default. The host can instead
+    /// start all children without preopened directories.
     /// Absent stdin starts at EOF. Read or drop both outputs so a child can exit.
     spawn: async func(path: string, args: list<string>, stdin: option<stream<u8>>)
         -> result<spawned, spawn-error>;

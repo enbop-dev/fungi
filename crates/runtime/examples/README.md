@@ -7,10 +7,12 @@ listens on `127.0.0.1:$PORT` and handles one connection at a time.
 Use an isolated test node with trusted local processes and synthetic data.
 The listener has **no authentication**. Anyone who can reach it can read the
 entire input file. Do not forward it to untrusted clients. The parent receives
-network access. The child inherits both directory grants, including any write
-access, even though it receives the file contents on stdin. Keep the mounts
-small, static and under the operator's control. The guest checks for a regular
-file, but cannot protect against concurrent host replacement of either file.
+network access. Use `--no-task-preopens` in both examples below to keep
+directory access with the parent. The parent sends input on stdin.
+Omitting this flag gives the child both grants, including any write access.
+Keep the mounts small, static and under the operator's control. The guest
+checks for a regular file but cannot protect against concurrent host
+replacement of either file.
 
 ## Run locally
 
@@ -26,7 +28,7 @@ demo=$(mktemp -d)
 mkdir "$demo/tools" "$demo/data"
 cp "${COREUTILS:?set COREUTILS to the verified WASIp2 component}" "$demo/tools/coreutils.wasm"
 printf 'line\n%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 > "$demo/data/input.txt"
-target/debug/fungi run --tasks -Sinherit-network --env PORT=18442 \
+target/debug/fungi run --tasks --no-task-preopens -Sinherit-network --env PORT=18442 \
   --dir "$demo/tools::/tools" --dir "$demo/data::/data" \
   crates/runtime/examples/target/wasm32-wasip3/release/tool-service.wasm
 ```
@@ -103,6 +105,7 @@ publish:
 With the test daemon running, apply the service using
 `target/debug/fungi --fungi-dir "$node" service apply tools tools.fungi.md`.
 Leave it stopped and follow the launcher's review and restart instructions.
+Add `--no-task-preopens` alongside `--start-with-tasks` on the daemon.
 The approval pins the parent component and mount directories. It does **not**
 pin the contents of `coreutils.wasm` or the input. Check the service logs
 and run the Python check above on that node. Stop the service after testing.

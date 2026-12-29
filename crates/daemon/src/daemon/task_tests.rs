@@ -78,6 +78,7 @@ publish:
         ServiceLauncher {
             executable: launcher,
             task_request: Some(request),
+            no_task_preopens: false,
         },
     ))
 }
@@ -99,7 +100,7 @@ async fn failed_task_publication_stops_worker_and_only_removes_new_listeners() -
             protocol: Some(fungi_util::protocols::service_port_protocol("worker", "b")),
         })
         .await?;
-    let pending = runtime.prepare_task_start(&request, home)?;
+    let pending = runtime.prepare_task_start(&request, home, false)?;
     let name = runtime.start_approved_task(pending).await?;
     assert!(runtime.inspect_by_name(&name).await?.status.is_running());
     let error = publish_task_service(&runtime, services, &name)
@@ -242,7 +243,7 @@ async fn unresponsive_worker_is_killed_after_the_stop_deadline() -> Result<()> {
     let home = temp.path();
     let (runtime, launcher) = stage(home).await?;
     ignore_termination(&launcher.executable)?;
-    let pending = runtime.prepare_task_start(&launcher.task_request.unwrap(), home)?;
+    let pending = runtime.prepare_task_start(&launcher.task_request.unwrap(), home, false)?;
     runtime.start_approved_task(pending).await?;
     let pid = worker_pid(home, "worker").await?;
     tokio::time::timeout(Duration::from_secs(5), runtime.stop_by_name("worker")).await??;

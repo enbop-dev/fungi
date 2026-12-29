@@ -12,12 +12,27 @@ fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let check = std::env::var_os("CHECK_ISOLATION").is_some();
     if check {
+        // The parent can still access the fixture in either child mode.
+        std::fs::File::open("/demo/nested.wasm")?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/demo/nested.wasm")?;
         wit_bindgen::block_on(async {
-            let args = vec!["--check-isolation".into(), format!("127.0.0.1:{port}")];
-            let probe = spawn("/demo/task-example-child.wasm".into(), args, None)
-                .await
-                .unwrap();
-            assert!(matches!(probe.child.wait().await, ExitStatus::Exited(0)));
+            let mut args = vec!["--check-isolation".into(), format!("127.0.0.1:{port}")];
+            if std::env::var_os("CHECK_NO_PREOPENS").is_some() {
+                args.push("--no-preopens".into());
+                assert_eq!(
+                    spawn("/demo/outside.wasm".into(), vec![], None).await.err(),
+                    Some(SpawnError::PermissionDenied)
+                );
+            }
+            // Check both the first load and a warm spawn.
+            for _ in 0..2 {
+                let probe = spawn("/demo/task-example-child.wasm".into(), args.clone(), None)
+                    .await
+                    .unwrap();
+                assert!(matches!(probe.child.wait().await, ExitStatus::Exited(0)));
+            }
             assert_eq!(
                 spawn("/demo/nested.wasm".into(), vec![], None).await.err(),
                 Some(SpawnError::InvalidExecutable)

@@ -39,6 +39,8 @@ pub(super) struct TaskLaunch {
     pub(super) mounts: Vec<ServiceMount>,
     pub(super) _pins: Vec<fs::File>,
     #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(super) no_task_preopens: bool,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
     pub(super) retire: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 

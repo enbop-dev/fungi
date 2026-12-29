@@ -1,4 +1,17 @@
-use std::{env, io};
+use std::{env, fs, io, path::Path};
+
+fn check_access(file: &str, allowed: bool) {
+    assert_eq!(fs::File::open(file).is_ok(), allowed);
+    assert_eq!(
+        fs::read_dir(Path::new(file).parent().unwrap()).is_ok(),
+        allowed
+    );
+    // Probe write access without truncating or creating a file.
+    assert_eq!(
+        fs::OpenOptions::new().write(true).open(file).is_ok(),
+        allowed
+    );
+}
 
 fn main() -> io::Result<()> {
     let mut args = env::args();
@@ -18,11 +31,21 @@ fn main() -> io::Result<()> {
         }
         if arg == "--check-isolation" {
             assert!(env::var_os("PORT").is_none());
+            assert!(env::var_os("CHECK_NO_PREOPENS").is_none());
             let address = args.next().unwrap();
             assert_eq!(
                 std::net::TcpStream::connect(address).unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied
             );
+            let restricted = args.next().as_deref() == Some("--no-preopens");
+            check_access("/demo/nested.wasm", !restricted);
+            return Ok(());
+        }
+        if arg == "--check-no-preopens" {
+            assert!(env::vars_os().next().is_none());
+            assert!(fs::File::open("input.txt").is_err());
+            check_access(&program, false);
+            check_access("/data/input.txt", false);
             return Ok(());
         }
         if arg == "--read" {
