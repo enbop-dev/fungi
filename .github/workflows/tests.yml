@@ -90,3 +90,4 @@ jobs:
         cargo test --locked -p fungi -p fungi-daemon --features fungi/experimental-service-tasks \
           --lib --test cli_smoke --test allowlist_protocol_tests -- --include-ignored \
           service_tasks:: launch_uses_the_reviewed_bytes remote_start_cannot_carry trusted_peer_cannot_grant_tasks task_tests:: task_control::tests:: task_status_keeps_identity
+        python3 -B -m unittest discover -v -s crates/runtime/examples/tool-client

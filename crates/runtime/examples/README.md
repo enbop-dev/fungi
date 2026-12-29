@@ -110,3 +110,9 @@ The approval pins the parent component and mount directories. It does **not**
 pin the contents of `coreutils.wasm` or the input. Check the service logs
 and run the Python check above on that node. Stop the service after testing.
 Only allow peers you trust with the data and service management.
+
+## Call from a local tool host
+
+The [structured search client](tool-client/README.md) uses a fixed peer,
+an approved input digest and an optional local report. Its single tool
+accepts a literal term. It needs no inference server.
