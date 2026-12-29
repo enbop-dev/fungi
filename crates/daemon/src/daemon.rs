@@ -23,7 +23,7 @@ use fungi_config::{
     direct_addresses::DirectAddressCache,
     trusted_devices::TrustedDevicesConfig,
 };
-use fungi_swarm::{FungiSwarm, PeerAddressSource, State, TSwarm};
+use fungi_swarm::{FungiSwarm, PeerAddressSource, State, SwarmControl, TSwarm};
 use fungi_util::keypair::get_keypair_from_dir;
 use libp2p::{Multiaddr, identity::Keypair, multiaddr::Protocol};
 use tokio::task::JoinHandle;
@@ -42,6 +42,15 @@ pub struct FungiDaemon {
     control: FungiControl,
     swarm_task: Option<JoinHandle<()>>,
     direct_address_cache_manager_task: Option<JoinHandle<()>>,
+}
+
+// A bare JoinHandle would detach the swarm if startup were cancelled.
+struct StartingSwarm(Option<JoinHandle<()>>);
+
+impl Drop for StartingSwarm {
+    fn drop(&mut self) {
+        abort_task(&self.0);
+    }
 }
 
 impl FungiDaemon {
@@ -75,7 +84,7 @@ impl FungiDaemon {
     }
 
     pub async fn start_with(
-        _args: DaemonArgs,
+        args: DaemonArgs,
         config: FungiConfig,
         keypair: Keypair,
         devices_config: DevicesConfig,
@@ -121,10 +130,46 @@ impl FungiDaemon {
             },
         )
         .await?;
+        let mut starting = StartingSwarm(Some(swarm_task));
+        let control = match Self::start_control(
+            args,
+            config,
+            swarm_control,
+            state,
+            devices_config,
+            inbound_access,
+            direct_address_cache,
+        )
+        .await
+        {
+            Ok(control) => control,
+            Err(error) => {
+                // Release the listening sockets before a caller retries startup.
+                abort_and_join_task(&mut starting.0).await;
+                return Err(error);
+            }
+        };
+        let manager = control.connectivity().spawn_direct_address_cache_manager();
+        Ok(Self {
+            control,
+            swarm_task: starting.0.take(),
+            direct_address_cache_manager_task: Some(manager),
+        })
+    }
+
+    async fn start_control(
+        _args: DaemonArgs,
+        config: FungiConfig,
+        swarm_control: SwarmControl,
+        state: State,
+        devices_config: DevicesConfig,
+        inbound_access: InboundAccessPolicy,
+        direct_address_cache: DirectAddressCache,
+    ) -> Result<FungiControl> {
         let mdns_control = MdnsControl::new();
         // TODO duplicate with libp2p-mdns?
         let device_info = mdns_device_info(&config, swarm_control.local_peer_id());
-        mdns_control.start(device_info.clone(), state.clone())?;
+        mdns_control.start(device_info.clone(), state)?;
         let connectivity =
             Connectivity::new(swarm_control.clone(), mdns_control, direct_address_cache);
 
@@ -187,7 +232,6 @@ impl FungiDaemon {
             node_capabilities: node_capabilities_control,
         });
 
-        let direct_address_cache_manager_task = connectivity.spawn_direct_address_cache_manager();
         let control = FungiControl::new(FungiControlInit {
             settings,
             devices,
@@ -198,12 +242,7 @@ impl FungiDaemon {
         });
 
         restore_local_service_endpoint_listeners(&control).await?;
-
-        Ok(Self {
-            control,
-            swarm_task: Some(swarm_task),
-            direct_address_cache_manager_task: Some(direct_address_cache_manager_task),
-        })
+        Ok(control)
     }
 
     pub async fn wait(&mut self) -> Result<()> {
@@ -456,6 +495,40 @@ fn apply_listen(swarm: &mut TSwarm, config: &FungiConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{TestDaemonBuilder, reserve_ephemeral_port};
+
+    #[tokio::test]
+    async fn failed_service_initialization_releases_swarm_port_before_returning() -> Result<()> {
+        let port = reserve_ephemeral_port();
+        let result = TestDaemonBuilder::new()
+            .with_config(move |cfg| {
+                cfg.network.listen_tcp_port = port;
+                let home = cfg.config_file_path().parent().unwrap();
+                std::fs::write(home.join("services"), b"not a directory").unwrap();
+            })
+            .build()
+            .await;
+        let Err(error) = result else {
+            panic!("expected service initialization to fail");
+        };
+        assert!(error.to_string().contains("create services root directory"));
+        let _listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropping_startup_guard_aborts_the_pending_swarm() {
+        let (alive, dropped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        });
+        drop(StartingSwarm(Some(task)));
+        tokio::time::timeout(Duration::from_secs(2), dropped)
+            .await
+            .expect("startup must not detach the swarm")
+            .expect_err("the sender should have been dropped");
+    }
 
     #[tokio::test]
     async fn completed_task_is_removed_after_its_result_is_joined() {
