@@ -90,3 +90,6 @@ jobs:
         cargo test --locked -p fungi -p fungi-daemon -p fungi-runtime --features fungi/experimental-service-tasks \
           --lib --test cli_smoke -- --include-ignored service_tasks:: task_tests:: launch_pins service::tests::
         python3 -B -m unittest discover -v -s crates/runtime/examples/tool-client
+        brush=crates/runtime/examples/brush-shell/Cargo.toml
+        cargo test --locked --manifest-path "$brush"
+        cargo build --locked --manifest-path "$brush" --target wasm32-wasip3 --release

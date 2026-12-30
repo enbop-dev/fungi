@@ -121,3 +121,9 @@ you trust with the data and service management.
 The [structured search client](tool-client/README.md) uses a fixed peer,
 an approved input digest and an optional local report. Its single tool
 accepts a literal term. It needs no inference server.
+
+## Explore shell pipelines
+
+The separate [Brush example](brush-shell/README.md) demonstrates a restricted
+Bash grammar and multi-stage WASI pipelines. Keep it separate from the
+structured client, which accepts only a literal search term.
