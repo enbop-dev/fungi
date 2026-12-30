@@ -1,4 +1,7 @@
 //! Turn a small subset of Brush syntax into a fully checked pipeline before doing I/O.
+#[cfg(target_os = "wasi")]
+pub mod guest;
+
 use brush_parser::{
     ParserOptions,
     ast::{

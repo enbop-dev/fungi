@@ -14,7 +14,7 @@ mod clock {
     });
 }
 
-use brush_shell::{LINE_LIMIT, Plan, RESULT, plan};
+use crate::{LINE_LIMIT, Plan, RESULT, plan};
 use clock::wasi::clocks::monotonic_clock::wait_for;
 use fungi::runtime::tasks::{ExitStatus, spawn};
 use futures_util::future::{Either, select, try_join, try_join_all, try_join3};
@@ -122,7 +122,7 @@ async fn execute(socket: Option<&TcpStream>, plan: Plan) -> Reply<Vec<u8>> {
     Ok(bytes)
 }
 
-fn request(line: &[u8], socket: Option<&TcpStream>) -> Reply<Vec<u8>> {
+pub fn request(line: &[u8], socket: Option<&TcpStream>) -> Reply<Vec<u8>> {
     let line = line.strip_suffix(b"\n").ok_or("limit")?;
     let plan = plan(std::str::from_utf8(line).map_err(|_| "denied")?).ok_or("denied")?;
     wit_bindgen::block_on(execute(socket, plan))

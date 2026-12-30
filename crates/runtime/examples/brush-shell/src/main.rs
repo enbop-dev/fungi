@@ -1,9 +1,6 @@
 #[cfg(target_os = "wasi")]
-mod guest;
-
-#[cfg(target_os = "wasi")]
 fn main() -> std::io::Result<()> {
-    guest::run()
+    brush_shell::guest::run()
 }
 
 #[cfg(not(target_os = "wasi"))]

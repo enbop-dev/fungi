@@ -1,0 +1,16 @@
+---
+fungi: service/v1
+id: terminal
+run:
+  provider: wasmtime
+  permissions: { tasks: true }
+  source: { file: "@COMPONENT@" }
+  env: { PORT: "@PORT@" }
+  mounts:
+    - { from: "@TOOLS@", to: /tools }
+    - { from: "@DATA@", to: /data }
+publish:
+  main:
+    tcp: { port: @PORT@ }
+    client: { kind: web, path: / }
+---

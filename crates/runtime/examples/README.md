@@ -127,3 +127,6 @@ accepts a literal term. It needs no inference server.
 The separate [Brush example](brush-shell/README.md) demonstrates a restricted
 Bash grammar and multi-stage WASI pipelines. Keep it separate from the
 structured client, which accepts only a literal search term.
+
+Open the [browser terminal](brush-terminal/README.md) to run the same
+pipelines over a Fungi web service using a local copy of xterm.js.

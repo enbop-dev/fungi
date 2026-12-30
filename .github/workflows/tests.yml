@@ -93,3 +93,7 @@ jobs:
         brush=crates/runtime/examples/brush-shell/Cargo.toml
         cargo test --locked --manifest-path "$brush"
         cargo build --locked --manifest-path "$brush" --target wasm32-wasip3 --release
+        terminal=crates/runtime/examples/brush-terminal
+        cargo test --locked --manifest-path "$terminal/Cargo.toml"
+        python3 "$terminal/prepare.py"
+        cargo build --locked --manifest-path "$terminal/Cargo.toml" --target wasm32-wasip3 --release
