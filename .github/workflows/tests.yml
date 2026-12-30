@@ -68,3 +68,22 @@ jobs:
     - name: Run all tests
       run: |
         cargo test --all
+
+    - name: Check WASI task streams and child directory access
+      if: runner.os == 'Linux'
+      shell: bash
+      timeout-minutes: 15
+      run: |
+        rustup target add wasm32-wasip2 wasm32-wasip3
+        export FUNGI_TEST_GUESTS="$PWD/target/service-guests"
+        examples=crates/runtime/examples/Cargo.toml
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip2 -p task-example-child
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin contract
+        data_dir=$(mktemp -d)
+        printf 'shared input\n' > "$data_dir/input.txt"
+        timeout 90 target/debug/fungi run --tasks --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
+          --dir "$data_dir::/data" --env PARENT_ONLY=yes \
+          "$FUNGI_TEST_GUESTS/wasm32-wasip3/release/contract.wasm"
+        timeout 90 target/debug/fungi run --tasks --no-task-preopens --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
+          --dir "$data_dir::/data" --env PARENT_ONLY=yes --env CHECK_NO_PREOPENS=1 \
+          "$FUNGI_TEST_GUESTS/wasm32-wasip3/release/contract.wasm"

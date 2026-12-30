@@ -1,18 +1,39 @@
+use fungi_runtime::tasks::ChildFilesystem;
 use wasmtime_cli::commands::{CliLinker, RunCommand};
 
 #[derive(clap::Args)]
 pub struct RunArgs {
     /// Allow this component to spawn WASI commands from its --dir mounts.
-    /// Children inherit access to all of those directories (experimental).
+    /// By default, children inherit all directory grants (experimental).
     #[arg(long)]
     pub tasks: bool,
+
+    /// Give children no directory access. The parent can still load commands from its mounts.
+    #[arg(long, requires = "tasks")]
+    pub no_task_preopens: bool,
 
     #[command(flatten)]
     pub command: RunCommand,
 }
 
+impl RunArgs {
+    pub async fn execute_with_tasks(self) -> wasmtime::Result<()> {
+        let policy = if self.no_task_preopens {
+            ChildFilesystem::None
+        } else {
+            ChildFilesystem::Inherit
+        };
+        let command = run_command(self.command, policy);
+        command.await
+    }
+}
+
 /// Use Wasmtime's normal CLI setup, adding the task imports before instantiation.
-pub async fn run_with_tasks(mut command: RunCommand) -> wasmtime::Result<()> {
+pub async fn run_with_tasks(command: RunCommand) -> wasmtime::Result<()> {
+    run_command(command, ChildFilesystem::Inherit).await
+}
+
+async fn run_command(mut command: RunCommand, policy: ChildFilesystem) -> wasmtime::Result<()> {
     command.run.common.init_logging()?;
     wasmtime::ensure!(
         command.run.validate_cli_enabled()? != Some(false)
@@ -39,7 +60,7 @@ pub async fn run_with_tasks(mut command: RunCommand) -> wasmtime::Result<()> {
     let CliLinker::Component(components) = &mut linker else {
         wasmtime::bail!("--tasks requires a WebAssembly component");
     };
-    fungi_runtime::tasks::add_to_linker(components, store.data_mut())?;
+    fungi_runtime::tasks::add_to_linker_with_filesystem(components, store.data_mut(), policy)?;
     command
         .instantiate_and_run(&engine, &mut linker, &main, &mut store)
         .await?;

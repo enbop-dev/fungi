@@ -26,10 +26,13 @@ async fn arguments() {
 
 async fn filesystem() {
     assert_eq!(std::env::var("PARENT_ONLY").unwrap(), "yes");
-    let expected = std::fs::read("/data/input.txt").unwrap();
-    let task = spawn(CHILD.into(), vec!["--read".into()], None)
-        .await
-        .unwrap();
+    let input = std::fs::read("/data/input.txt").unwrap();
+    let (arg, expected) = if std::env::var_os("CHECK_NO_PREOPENS").is_some() {
+        ("--check-no-preopens", Vec::new())
+    } else {
+        ("--read", input)
+    };
+    let task = spawn(CHILD.into(), vec![arg.into()], None).await.unwrap();
     let (out, err, status) = join3(
         task.stdout.collect(),
         task.stderr.collect(),
@@ -53,6 +56,38 @@ async fn streams() {
     assert_eq!(out, payload);
     assert!(err.is_empty());
     assert!(matches!(task.child.wait().await, ExitStatus::Exited(0)));
+}
+
+async fn pipeline() {
+    for cancel in [false, true] {
+        let (mut writer, reader) = wit_stream::new();
+        let first = spawn(CHILD.into(), vec![], Some(reader)).await.unwrap();
+        let mut second = spawn(CHILD.into(), vec![], Some(first.stdout))
+            .await
+            .unwrap();
+        let relay = async {
+            if cancel {
+                // Keep stdin open. Cancelling the producer must deliver EOF to the consumer.
+                assert!(writer.write_all(vec![b'\n']).await.is_empty());
+                assert_eq!(second.stdout.next().await, Some(b'\n'));
+                first.child.cancel();
+                assert!(matches!(first.child.wait().await, ExitStatus::Cancelled));
+                assert!(second.stdout.collect().await.is_empty());
+            } else {
+                let payload: Vec<_> = (0..40 * 1024).flat_map(u32::to_le_bytes).collect();
+                let input = payload.clone();
+                let send = async move {
+                    assert!(writer.write_all(input).await.is_empty());
+                };
+                let (_, out) = join(send, second.stdout.collect()).await;
+                assert_eq!(out, payload);
+                assert!(matches!(first.child.wait().await, ExitStatus::Exited(0)));
+            }
+        };
+        let (_, err1, err2) = join3(relay, first.stderr.collect(), second.stderr.collect()).await;
+        assert!(err1.is_empty() && err2.is_empty());
+        assert!(matches!(second.child.wait().await, ExitStatus::Exited(0)));
+    }
 }
 
 async fn nonzero_exit() {
@@ -149,6 +184,7 @@ fn main() {
         join(arguments(), filesystem()).await;
         filesystem().await;
         streams().await;
+        pipeline().await;
         nonzero_exit().await;
         trap().await;
         cancellation().await;

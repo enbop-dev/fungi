@@ -30,10 +30,17 @@ Host and parent bindings share the [same WIT world](wit/world.wit).
 
 - **Authority.** The parent can start any compatible command it can read under
   its WASI preopens. The [loader](src/tasks/loader.rs) uses the most specific
-  matching preopened directory handle. Children inherit **all** parent directory
-  grants, including write access. Each child gets its own Store, arguments and
-  stdio. Parent environment variables, network grants and the task interface
+  matching preopened directory handle. By default, children inherit **all**
+  parent directory grants, including write access. Each child gets its own
+  Store, arguments and stdio. Parent environment variables, network grants and the task interface
   stay with the parent.
+- **No child preopens.** Add `--no-task-preopens` alongside `--tasks` to
+  deny directory access to **every** child. The host still loads commands
+  through the parent's preopens and checks each file on every spawn. The
+  child receives a fresh WASI context with no preopened directories, no
+  inherited working directory and no parent environment. The parent can
+  still pass file contents through arguments and streams. This setting
+  does not restrict the parent or pin the contents of mutable mounts.
 - **Paths.** Pass an absolute guest path with nonempty segments, excluding
   `.`, `..`, backslashes and NUL. The child receives that path as `argv[0]`
   followed by the supplied arguments. Omitted stdin starts at EOF.
@@ -60,6 +67,10 @@ Host and parent bindings share the [same WIT world](wit/world.wit).
 The [test component](examples/parent/src/bin/contract.rs) checks filesystem
 inheritance across mounts, environment isolation, path errors, arguments, a
 160 KiB stdio round trip, nonzero exit, traps, repeated waits and cancellation.
+It also passes one child's stdout directly to the next child's stdin. The
+parent sends 160 KiB of binary data while draining the final output and both
+error streams. A second run checks that cancelling the producer delivers EOF
+to the consumer even while the parent keeps the producer's stdin open.
 The deliberate child trap logs a failure on the host before the final success message.
 
 ```sh
