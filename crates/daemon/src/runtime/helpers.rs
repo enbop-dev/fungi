@@ -10,7 +10,9 @@ use tokio::process::Command;
 use crate::http_client::http_client;
 
 use super::{
-    manifest::service_expose_endpoint_bindings, model::*, providers::WasmtimeServiceState,
+    manifest::service_expose_endpoint_bindings,
+    model::*,
+    providers::{TaskLaunch, WasmtimeServiceState},
 };
 
 fn ensure_wasmtime_manifest(manifest: &ServiceManifest) -> Result<()> {
@@ -82,7 +84,7 @@ pub(crate) fn ensure_services_root_exists(fungi_home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_allowed_host_paths(
+pub(super) fn validate_allowed_host_paths(
     manifest: &ServiceManifest,
     allowed_host_paths: &[PathBuf],
 ) -> Result<()> {
@@ -198,10 +200,11 @@ pub(crate) async fn build_wasmtime_state(
     })
 }
 
-pub(crate) fn build_wasmtime_command(
+pub(super) fn build_wasmtime_command(
     launcher_path: &Path,
     fungi_home: &Path,
     state: &WasmtimeServiceState,
+    tasks: Option<&TaskLaunch>,
 ) -> Result<Command> {
     let mut command = Command::new(launcher_path);
     command.kill_on_drop(true);
@@ -220,6 +223,18 @@ pub(crate) fn build_wasmtime_command(
     }
 
     command.arg("run");
+    let (component, mounts) = match tasks {
+        Some(launch) => {
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            {
+                launch.bind_to_daemon(&mut command);
+                command.args(["--task-worker", "--no-task-preopens"]);
+            }
+            command.arg("--tasks").stdin(std::process::Stdio::null());
+            (&launch.component, &launch.mounts)
+        }
+        None => (&state.staged_component_path, &state.manifest.mounts),
+    };
     command.arg("-Scli");
     command.arg("-Shttp");
     if has_tcp_ports(&state.manifest) {
@@ -228,7 +243,7 @@ pub(crate) fn build_wasmtime_command(
         command.arg("-Sallow-ip-name-lookup");
     }
 
-    for mount in &state.manifest.mounts {
+    for mount in mounts {
         command.arg("--dir");
         let guest = mount.runtime_path.trim().trim_start_matches('/');
         if guest.is_empty() {
@@ -243,7 +258,7 @@ pub(crate) fn build_wasmtime_command(
     for (name, value) in &state.manifest.env {
         command.arg("--env").arg(format!("{name}={value}"));
     }
-    command.arg(&state.staged_component_path);
+    command.arg(component);
     for arg in &state.manifest.command {
         command.arg(arg);
     }
@@ -265,10 +280,15 @@ fn has_tcp_ports(manifest: &ServiceManifest) -> bool {
 pub(crate) fn refresh_child_state(state: &mut WasmtimeServiceState) -> Result<()> {
     if let Some(child) = state.child.as_mut()
         && let Some(status) = child
+            .child
             .try_wait()
             .context("Failed to query fungi WASI process status")?
     {
         state.last_exit_code = status.code();
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if child.was_stopped() {
+            state.last_exit_code = None;
+        }
         state.child = None;
     }
     Ok(())

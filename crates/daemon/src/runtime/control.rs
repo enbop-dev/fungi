@@ -25,6 +25,8 @@ use super::{
 #[derive(Clone)]
 pub struct RuntimeControl {
     wasmtime: WasmtimeRuntimeProvider,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    task_control: Arc<Mutex<Option<crate::controls::TcpTunnelingControl>>>,
     wasmtime_enabled: bool,
     service_index: Arc<Mutex<HashMap<String, RuntimeKind>>>,
     service_manifests: Arc<Mutex<HashMap<String, ServiceManifest>>>,
@@ -66,6 +68,8 @@ impl RuntimeControl {
                 allowed_host_paths,
             ),
             wasmtime_enabled,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            task_control: Arc::default(),
             service_index: Arc::new(Mutex::new(HashMap::new())),
             service_manifests: Arc::new(Mutex::new(HashMap::new())),
             service_state: Arc::new(Mutex::new(ServiceStateStore::load(service_state_file)?)),
@@ -82,12 +86,31 @@ impl RuntimeControl {
         Ok(Self {
             wasmtime,
             wasmtime_enabled,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            task_control: Arc::default(),
             service_index: Arc::new(Mutex::new(HashMap::new())),
             service_manifests: Arc::new(Mutex::new(HashMap::new())),
             service_state: Arc::new(Mutex::new(ServiceStateStore::load(service_state_file)?)),
             service_operations: Arc::default(),
             pending_cleanup: Arc::default(),
         })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(crate) fn enable_service_tasks(&self, tcp: crate::controls::TcpTunnelingControl) {
+        *self.task_control.lock() = Some(tcp);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(crate) async fn shutdown_service_tasks(&self) -> Result<()> {
+        self.task_control.lock().take();
+        self.wasmtime.shutdown_workers().await
+    }
+
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    pub(crate) fn discard_workers(&self, all: bool) {
+        self.task_control.lock().take();
+        self.wasmtime.discard_workers(all);
     }
 
     pub fn supports(&self, runtime: RuntimeKind) -> bool {
@@ -152,7 +175,13 @@ impl RuntimeControl {
             .as_ref()
             .map(|service| service.desired_state)
             .unwrap_or(DesiredServiceState::Stopped);
-        if manifest.permissions.tasks && desired_state == DesiredServiceState::Running {
+        // An update must not opt a running ordinary service into task execution.
+        if manifest.permissions.tasks
+            && desired_state == DesiredServiceState::Running
+            && !previous_manifest
+                .as_ref()
+                .is_some_and(|m| m.permissions.tasks)
+        {
             bail!("stop the service before applying a manifest that requests tasks");
         }
         let previous_runtime = previous_manifest
@@ -372,10 +401,45 @@ impl RuntimeControl {
         self.start_locked(runtime, name).await
     }
 
+    // The explicit-runtime API must never treat a managed worker as an
+    // external service: that would change metadata without stopping it.
+    fn ensure_task_runtime(&self, runtime: RuntimeKind, name: &str) -> Result<()> {
+        if runtime != RuntimeKind::Wasmtime
+            && self
+                .service_manifests
+                .lock()
+                .get(name)
+                .is_some_and(|m| m.permissions.tasks)
+        {
+            bail!("expected a Wasmtime task service");
+        }
+        Ok(())
+    }
+
     async fn start_locked(&self, runtime: RuntimeKind, name: &str) -> Result<()> {
+        self.ensure_task_runtime(runtime, name)?;
         self.ensure_service_configuration_loaded(name)?;
         self.ensure_runtime_enabled(runtime)?;
         self.ensure_runtime_service(runtime, name).await?;
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if let Some(manifest) = self.get_service_manifest(name)
+            && manifest.permissions.tasks
+        {
+            // Keep shutdown and publication serialized. No network request
+            // can set or persist the daemon's task switch.
+            {
+                let control = self.task_control.lock();
+                let tcp = control
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("service requires daemon --task-control"))?;
+                self.wasmtime.start_task_worker(&manifest, tcp)?;
+            }
+            if let Err(error) = self.set_desired_state(name, DesiredServiceState::Running) {
+                self.wasmtime.stop_task_worker(name).await?;
+                return Err(error);
+            }
+            return Ok(());
+        }
         match runtime {
             RuntimeKind::Unknown => bail!("unknown service runtime"),
             RuntimeKind::Wasmtime => self.wasmtime.start(name).await,
@@ -390,6 +454,7 @@ impl RuntimeControl {
     }
 
     async fn stop_locked(&self, runtime: RuntimeKind, name: &str) -> Result<()> {
+        self.ensure_task_runtime(runtime, name)?;
         self.ensure_service_configuration_loaded(name)?;
         let _ = self.ensure_runtime_service(runtime, name).await;
         let stop_result = match runtime {
@@ -409,6 +474,7 @@ impl RuntimeControl {
     }
 
     async fn remove_locked(&self, runtime: RuntimeKind, name: &str) -> Result<()> {
+        self.ensure_task_runtime(runtime, name)?;
         let had_pending_cleanup = self.pending_cleanup.lock().contains_key(name);
         self.retry_pending_cleanup(name).await?;
         if self.service_state.lock().failed_service(name).is_some() {
@@ -793,7 +859,10 @@ impl RuntimeControl {
         Ok(())
     }
 
-    async fn lock_service_operation(&self, name: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock_service_operation(
+        &self,
+        name: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
         let operation = {
             let mut operations = self.service_operations.lock();
             operations.retain(|_, operation| operation.strong_count() > 0);

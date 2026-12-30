@@ -53,6 +53,19 @@ impl Drop for StartingSwarm {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+struct RestoringWorkers(Option<RuntimeControl>);
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+impl Drop for RestoringWorkers {
+    fn drop(&mut self) {
+        if let Some(runtime) = &self.0 {
+            // Protocol handlers can retain a control after startup failed.
+            runtime.discard_workers(true);
+        }
+    }
+}
+
 impl FungiDaemon {
     pub fn control(&self) -> FungiControl {
         self.control.clone()
@@ -193,6 +206,13 @@ impl FungiDaemon {
             config.runtime.allowed_host_paths.clone(),
             config.runtime.wasmtime_enabled() && wasmtime_runtime_supported(),
         )?;
+        let tcp_tunneling_control = TcpTunnelingControl::new(swarm_control.clone());
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let mut restoring = RestoringWorkers(Some(runtime_control.clone()));
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if _args.task_control {
+            runtime_control.enable_service_tasks(tcp_tunneling_control.clone());
+        }
         runtime_control.restore_persisted_state().await?;
         let service_discovery_control =
             ServiceDiscoveryControl::new(swarm_control.clone(), runtime_control.clone());
@@ -203,8 +223,6 @@ impl FungiDaemon {
             runtime_control.clone(),
         );
         node_capabilities_control.start()?;
-
-        let tcp_tunneling_control = TcpTunnelingControl::new(swarm_control.clone());
 
         let service_control_protocol_control = ServiceControlProtocolControl::new(
             swarm_control.clone(),
@@ -242,6 +260,8 @@ impl FungiDaemon {
         });
 
         restore_local_service_endpoint_listeners(&control).await?;
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        restoring.0.take();
         Ok(control)
     }
 
@@ -256,6 +276,16 @@ impl FungiDaemon {
     }
 
     pub async fn shutdown(mut self) {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if let Err(error) = self
+            .control
+            .services()
+            .runtime()
+            .shutdown_service_tasks()
+            .await
+        {
+            log::warn!("Failed to stop task workers: {error}");
+        }
         abort_and_join_task(&mut self.swarm_task).await;
         abort_and_join_task(&mut self.direct_address_cache_manager_task).await;
     }
@@ -263,6 +293,8 @@ impl FungiDaemon {
 
 impl Drop for FungiDaemon {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        self.control.services().runtime().discard_workers(false);
         abort_task(&self.swarm_task);
         abort_task(&self.direct_address_cache_manager_task);
     }
@@ -297,7 +329,13 @@ async fn restore_local_service_endpoint_listeners(control: &FungiControl) -> Res
     let mut restored_protocols = std::collections::BTreeSet::new();
 
     for service in control.services().runtime().list_services().await? {
-        if !service.status.is_running() {
+        if !service.status.is_running()
+            || control
+                .services()
+                .runtime()
+                .get_service_manifest(&service.name)
+                .is_some_and(|m| m.permissions.tasks)
+        {
             continue;
         }
 
@@ -554,3 +592,6 @@ mod tests {
         assert!(task.is_none());
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_tests;

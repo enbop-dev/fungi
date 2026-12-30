@@ -12,6 +12,11 @@ pub struct RunArgs {
     #[arg(long, requires = "tasks")]
     pub no_task_preopens: bool,
 
+    // Reserved for the daemon worker. This never enables the task imports by itself.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long, hide = true, requires = "tasks")]
+    pub task_worker: bool,
+
     #[command(flatten)]
     pub command: RunCommand,
 }
@@ -24,6 +29,15 @@ impl RunArgs {
             ChildFilesystem::Inherit
         };
         let command = run_command(self.command, policy);
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if self.task_worker {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut terminate = signal(SignalKind::terminate())?;
+            return fungi_runtime::service::run(command, async {
+                terminate.recv().await;
+            })
+            .await;
+        }
         command.await
     }
 }

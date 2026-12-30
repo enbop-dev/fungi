@@ -33,6 +33,29 @@ pub struct WasmtimeRuntimeProvider {
     services: Arc<Mutex<HashMap<String, WasmtimeServiceState>>>,
 }
 
+/// Holds a sealed snapshot and directory handles for the worker lifetime.
+pub(super) struct TaskLaunch {
+    pub(super) component: PathBuf,
+    pub(super) mounts: Vec<ServiceMount>,
+    pub(super) _pins: Vec<fs::File>,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    listeners: Option<crate::service_endpoints::TaskListeners>,
+}
+
+pub(crate) struct ServiceProcess {
+    // Drop the kill-on-drop worker before releasing its pinned descriptors.
+    pub(super) child: Child,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    tasks: Option<TaskLaunch>,
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    monitor: Option<task_worker::Monitor>,
+}
+
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_launch;
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+mod task_worker;
+
 pub(crate) struct WasmtimeServiceState {
     pub(crate) manifest: ServiceManifest,
     pub(crate) source_display: String,
@@ -40,7 +63,7 @@ pub(crate) struct WasmtimeServiceState {
     pub(crate) service_dir: PathBuf,
     pub(crate) runtime_dir: PathBuf,
     pub(crate) log_file_path: PathBuf,
-    pub(crate) child: Option<Child>,
+    pub(crate) child: Option<ServiceProcess>,
     pub(crate) last_exit_code: Option<i32>,
 }
 
@@ -379,17 +402,23 @@ impl WasmtimeRuntimeProvider {
         let state = services
             .get_mut(handle)
             .ok_or_else(|| anyhow::anyhow!("wasmtime service not found: {handle}"))?;
+        if state.manifest.permissions.tasks {
+            bail!("service requires --task-control on an experimental daemon");
+        }
+        self.spawn_process(state, None)
+    }
 
+    fn spawn_process(
+        &self,
+        state: &mut WasmtimeServiceState,
+        tasks: Option<TaskLaunch>,
+    ) -> Result<()> {
         refresh_child_state(state)?;
         if state.child.is_some() {
             return Ok(());
         }
-
-        if state.manifest.permissions.tasks {
-            bail!("service requires explicit local authorization for tasks");
-        }
-
-        let mut command = build_wasmtime_command(&self.launcher_path, &self.fungi_home, state)?;
+        let mut command =
+            build_wasmtime_command(&self.launcher_path, &self.fungi_home, state, tasks.as_ref())?;
         let stdout = OpenOptions::new()
             .create(true)
             .append(true)
@@ -417,12 +446,28 @@ impl WasmtimeRuntimeProvider {
         let child = command
             .spawn()
             .context("Failed to spawn fungi WASI process")?;
-        state.child = Some(child);
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        let monitor = tasks
+            .is_some()
+            .then(|| self.watch_task_exit(state.manifest.name.clone(), &child))
+            .transpose()?;
+        state.child = Some(ServiceProcess {
+            child,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            tasks,
+            #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+            monitor,
+        });
         state.last_exit_code = None;
         Ok(())
     }
 
     pub async fn stop(&self, handle: &str) -> Result<()> {
+        #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+        if self.stop_task_worker(handle).await? {
+            return Ok(());
+        }
+
         let mut child = {
             let mut services = self.services.lock();
             let state = services
@@ -432,15 +477,17 @@ impl WasmtimeRuntimeProvider {
             state.child.take()
         };
 
-        let Some(mut child) = child.take() else {
+        let Some(mut process) = child.take() else {
             return Ok(());
         };
 
-        child
+        process
+            .child
             .kill()
             .await
             .context("Failed to kill fungi WASI process")?;
-        let status = child
+        let status = process
+            .child
             .wait()
             .await
             .context("Failed to wait for fungi WASI process")?;

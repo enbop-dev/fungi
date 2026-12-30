@@ -78,7 +78,7 @@ jobs:
         export FUNGI_TEST_GUESTS="$PWD/target/service-guests"
         examples=crates/runtime/examples/Cargo.toml
         cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip2 -p task-example-child
-        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin contract
+        cargo build --locked --manifest-path "$examples" --target-dir "$FUNGI_TEST_GUESTS" --release --target wasm32-wasip3 -p task-example-parent --bin contract --bin task-echo
         data_dir=$(mktemp -d)
         printf 'shared input\n' > "$data_dir/input.txt"
         timeout 90 target/debug/fungi run --tasks --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
@@ -87,3 +87,5 @@ jobs:
         timeout 90 target/debug/fungi run --tasks --no-task-preopens --dir "$FUNGI_TEST_GUESTS/wasm32-wasip2/release::/demo" \
           --dir "$data_dir::/data" --env PARENT_ONLY=yes --env CHECK_NO_PREOPENS=1 \
           "$FUNGI_TEST_GUESTS/wasm32-wasip3/release/contract.wasm"
+        cargo test --locked -p fungi -p fungi-daemon -p fungi-runtime --features fungi/experimental-service-tasks \
+          --lib --test cli_smoke -- --include-ignored service_tasks:: task_tests:: launch_pins service::tests::

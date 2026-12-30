@@ -198,7 +198,7 @@ fn wasmtime_tcp_entry_runs_command_with_network_permissions() {
             service_port: 1080,
             protocol: ServicePortProtocol::Tcp,
         }],
-        command: vec!["--listen".into(), "127.0.0.1:1080".into()],
+        command: vec!["--listen".into(), "127.0.0.1:1080".into(), "--tasks".into()],
         working_dir: None,
         labels: BTreeMap::new(),
     };
@@ -213,7 +213,8 @@ fn wasmtime_tcp_entry_runs_command_with_network_permissions() {
         last_exit_code: None,
     };
 
-    let command = build_wasmtime_command(Path::new("/bin/fungi"), temp_dir.path(), &state).unwrap();
+    let command =
+        build_wasmtime_command(Path::new("/bin/fungi"), temp_dir.path(), &state, None).unwrap();
     let args = command
         .as_std()
         .get_args()
@@ -232,6 +233,8 @@ fn wasmtime_tcp_entry_runs_command_with_network_permissions() {
         .iter()
         .position(|arg| arg == &state.staged_component_path.to_string_lossy())
         .unwrap();
+    assert!(!args[..component_index].iter().any(|arg| arg == "--tasks"));
+    assert_eq!(args.last().unwrap(), "--tasks");
     for expected in [
         "SFTP_FS_ROOT=appdata/files with spaces",
         "HOME=guest-home=value",
@@ -281,7 +284,8 @@ fn wasmtime_command_android_home_override_matches_target_behavior() {
     };
 
     let fungi_home = temp_dir.path().join(".fungi");
-    let command = build_wasmtime_command(Path::new("/bin/fungi"), &fungi_home, &state).unwrap();
+    let command =
+        build_wasmtime_command(Path::new("/bin/fungi"), &fungi_home, &state, None).unwrap();
     let home_env = command
         .as_std()
         .get_envs()
@@ -341,7 +345,8 @@ fn wasmtime_command_without_tcp_ports_omits_network_permissions() {
         last_exit_code: None,
     };
 
-    let command = build_wasmtime_command(Path::new("/bin/fungi"), temp_dir.path(), &state).unwrap();
+    let command =
+        build_wasmtime_command(Path::new("/bin/fungi"), temp_dir.path(), &state, None).unwrap();
     let args = command
         .as_std()
         .get_args()
@@ -1925,7 +1930,7 @@ async fn requesting_tasks_never_grants_them_or_replaces_a_running_service() -> R
             .tasks
     );
     let error = restored.start_by_name("worker").await.unwrap_err();
-    assert!(error.to_string().contains("local authorization"));
+    assert!(error.to_string().contains("--task-control"));
     assert!(restored.desired_running_service_manifests().is_empty());
     assert!(
         !restored

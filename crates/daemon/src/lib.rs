@@ -57,6 +57,12 @@ pub use settings::Settings;
 
 #[derive(Debug, Clone, Default, Parser)]
 pub struct DaemonArgs {
+    /// Allow Wasmtime services declaring run.permissions.tasks to spawn isolated commands.
+    /// Includes trusted remote deployments and restore. Use only on an isolated test node.
+    #[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+    #[arg(long)]
+    pub task_control: bool,
+
     #[clap(
         long,
         help = "Exit when stdin is closed (useful when running as a subprocess)"

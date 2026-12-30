@@ -8,6 +8,7 @@ default-run = "fungi"
 
 [features]
 default = ["wasi"]
+experimental-service-tasks = ["wasi", "fungi-daemon/experimental-service-tasks", "fungi-runtime/experimental-service-tasks"]
 wasi = ["dep:rustls", "dep:wasmtime-cli", "dep:wasmtime", "dep:fungi-runtime"]
 
 [dependencies]
@@ -41,3 +42,6 @@ wasmtime-cli = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wat = "1"

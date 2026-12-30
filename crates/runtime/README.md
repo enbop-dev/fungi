@@ -81,3 +81,71 @@ target/debug/fungi run --tasks --dir "$guests/wasm32-wasip2/release::/demo" \
   "$guests/wasm32-wasip3/release/contract.wasm"
 # task contract passed
 ```
+
+## Task services on Linux
+
+The experimental build adds a **node-wide** switch. It lets every caller
+who can already deploy and start services, including trusted management
+peers, run a Wasmtime service with child tasks. The TCP control API is
+unauthenticated. Use an isolated test node with a private RPC listener,
+trusted local processes and only trusted management peers. Loopback alone
+does not authenticate a caller. Do not expose or forward the RPC listener.
+
+Build the examples above, then start the daemon in a separate terminal.
+Linux needs `openat2`, pidfds, sealed memfds and access to the daemon's
+`/proc/<pid>/fd` entries from its worker.
+
+```sh
+cargo build --locked -p fungi --features experimental-service-tasks
+target/debug/fungi --fungi-dir "$node" daemon --task-control
+```
+
+Request tasks in the service file's existing `run` section:
+
+```yaml
+run:
+  provider: wasmtime
+  permissions:
+    tasks: true
+  # Keep the service's source, mounts, arguments and environment here.
+```
+
+Use the normal commands in another terminal. The switch never enables
+task imports for a service that omits the declaration. Without the switch,
+a service requesting tasks cannot start. Stop a running ordinary service
+before changing it to request tasks.
+
+```sh
+target/debug/fungi --fungi-dir "$node" service apply tools tools.fungi.md
+target/debug/fungi --fungi-dir "$node" service start tools
+target/debug/fungi --fungi-dir "$node" service inspect tools
+target/debug/fungi --fungi-dir "$node" service stop tools
+```
+
+- **Restart.** Start records the usual running intent. Restarting without
+  the switch leaves such a service inactive and unpublished. Starting the
+  node again with the switch can restore it. Use `service stop` to clear
+  that intent. Removing a peer's trust blocks new calls from that peer.
+  It does not stop a deployed service or tear down all existing sessions.
+- **Access.** The parent keeps its normal mounts, including writes, and
+  its existing network access. Use absolute symlink-free paths and named
+  guest mounts. Each launch snapshots the staged parent (up to 64 MiB)
+  and pins the directories. Their **contents can still change**. The parent
+  can load any readable compatible command under its mounts. Children
+  always start without preopens, parent environment, network or nested
+  task imports. They can receive arguments and data through streams.
+- **Lifetime.** Up to four task services run at once on the node. Each parent
+  has a separate supervised worker process. Stop, replacement and exit retire that worker's listeners.
+  Stop requests cancellation and escalates after one second. A successful
+  start does not guarantee application readiness. Check logs and make an
+  application request. The per-parent limits above are not a system-wide
+  CPU or memory quota.
+
+The [echo fixture](examples/parent/src/bin/task-echo.rs) checks both
+child isolation and task cancellation using a trusted and an untrusted
+client. Run this test with procps installed and the examples built:
+
+```sh
+FUNGI_TEST_GUESTS="$guests" cargo test --locked -p fungi --features experimental-service-tasks \
+  --test cli_smoke -- --ignored --exact service_tasks::task_service_lifecycle
+```

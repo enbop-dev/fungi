@@ -13,6 +13,10 @@ use fungi_config::{
 };
 use tempfile::TempDir;
 
+#[cfg(all(target_os = "linux", feature = "experimental-service-tasks"))]
+#[path = "cli_smoke/service_tasks.rs"]
+mod service_tasks;
+
 struct DaemonChild {
     child: Child,
 }
@@ -922,12 +926,17 @@ publish:
 }
 
 fn start_daemon(path: &std::path::Path) -> DaemonChild {
+    start_daemon_with_args(path, &[])
+}
+
+fn start_daemon_with_args(path: &std::path::Path, args: &[&str]) -> DaemonChild {
     let stdout = std::fs::File::create(path.join("test-daemon.stdout.log")).unwrap();
     let stderr = std::fs::File::create(path.join("test-daemon.stderr.log")).unwrap();
     let child = Command::new(fungi_bin())
         .arg("--fungi-dir")
         .arg(path)
         .arg("daemon")
+        .args(args)
         .arg("--exit-on-stdin-close")
         .stdin(Stdio::piped())
         .stdout(stdout)
