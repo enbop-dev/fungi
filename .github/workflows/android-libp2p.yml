@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
+      PREVIOUS_CI: bcec4abecfbd5fca3d0815db7f1e746f6e306713
+      SOURCE_COMMIT: fb2ab45c917fd5f32fd327025f2141c81da284ca
       SOURCE_BASE: 779b4c3be1380667182a7ead99242794cfe903e4
       SOURCE_TREE: e953c19b2aa17b6db1da8d617a816ce9736028fe
       SOURCE_MESSAGE_SHA256: 177f67160c4d5e5ec484fe103a08704def227ae88a88690a1b290ff683e23b49
@@ -23,15 +25,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
 
       - name: Verify product ancestry, content and CI scope
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          SOURCE_COMMIT=$(git rev-parse HEAD^)
-          test "$(git show -s --format=%P HEAD)" = "$SOURCE_COMMIT"
+          test "$(git show -s --format=%P HEAD)" = "$PREVIOUS_CI"
+          test "$(git show -s --format=%P "$PREVIOUS_CI")" = "$SOURCE_COMMIT"
+          git diff --exit-code --quiet "$PREVIOUS_CI" HEAD -- . \
+            ':(exclude).github/workflows/android-libp2p.yml' \
+            ':(exclude).github/android-libp2p/dns_smoke.rs'
           test "$(git show -s --format=%P "$SOURCE_COMMIT")" = "$SOURCE_BASE"
           test "$(git rev-parse "$SOURCE_COMMIT^{tree}")" = "$SOURCE_TREE"
           git diff --exit-code --quiet "$SOURCE_BASE" "$SOURCE_COMMIT" -- . \
@@ -49,7 +54,6 @@ jobs:
             ':(exclude).github/android-libp2p/package.sh' \
             ':(exclude).github/android-libp2p/run.sh' \
             ':(exclude).github/android-libp2p/zone.py'
-          echo "SOURCE_COMMIT=$SOURCE_COMMIT" >> "$GITHUB_ENV"
           echo "source=$SOURCE_COMMIT tree=$SOURCE_TREE ci=$GITHUB_SHA"
 
       - name: Set up KVM, Android NDK and Rust

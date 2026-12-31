@@ -1,6 +1,6 @@
 // CI-only example. Run against a Fungi executable in a fresh test home.
 use anyhow::{Context, Result, bail, ensure};
-use fungi_config::FungiConfig;
+use fungi_config::{FungiConfig, trusted_devices::TrustedDevicesConfig};
 use libp2p::{
     Multiaddr, PeerId, SwarmBuilder, futures::StreamExt, multiaddr::Protocol, noise, ping, relay,
     swarm::{NetworkBehaviour, SwarmEvent},
@@ -93,6 +93,17 @@ async fn check(exe: &Path, root: &Path, path: &str, host: &str) -> Result<()> {
             && saved.network.custom_relay_addresses == [configured.clone()],
         "unexpected relay alternatives"
     );
+    // The daemon rejects untrusted inbound peers even after a Noise handshake.
+    // Grant only this circuit dialer's ephemeral identity in this fresh home.
+    let dialer_key = libp2p::identity::Keypair::generate_ed25519();
+    let dialer_id = dialer_key.public().to_peer_id();
+    let trust = TrustedDevicesConfig::apply_from_dir(home.path())?;
+    ensure!(trust.trusted_devices.is_empty(), "unexpected initial trust");
+    trust.add_trusted_device(&dialer_id)?;
+    ensure!(
+        TrustedDevicesConfig::apply_from_dir(home.path())?.trusted_devices == [dialer_id],
+        "fixture trust mismatch"
+    );
     let mut daemon = cli()
         .args(["daemon", "--exit-on-stdin-close"])
         .stdin(Stdio::piped())
@@ -117,6 +128,7 @@ async fn check(exe: &Path, root: &Path, path: &str, host: &str) -> Result<()> {
         recv.recv().await == Some(peer),
         "no reservation by expected daemon"
     );
+    println!("PASS {path} {host} relay accepted reservation for daemon");
     loop {
         let result = cli()
             .args(["connection", "relay-status", "--verbose"])
@@ -143,7 +155,8 @@ async fn check(exe: &Path, root: &Path, path: &str, host: &str) -> Result<()> {
         }
         sleep(Duration::from_millis(100)).await;
     }
-    let mut dialer = SwarmBuilder::with_new_identity()
+    println!("PASS {path} {host} matching relay-status and live listener");
+    let mut dialer = SwarmBuilder::with_existing_identity(dialer_key)
         .with_tokio()
         .with_tcp(
             Default::default(),
@@ -166,6 +179,7 @@ async fn check(exe: &Path, root: &Path, path: &str, host: &str) -> Result<()> {
             SwarmEvent::ConnectionEstablished {
                 peer_id, endpoint, connection_id, ..
             } if peer_id == peer && endpoint.is_relayed() => {
+                println!("PASS {path} {host} authenticated relayed connection");
                 authenticated = Some(connection_id);
             }
             SwarmEvent::Behaviour(ClientEvent::Ping(event))
@@ -174,10 +188,16 @@ async fn check(exe: &Path, root: &Path, path: &str, host: &str) -> Result<()> {
                 ensure!(event.result.is_ok(), "relayed ping failed");
                 break;
             }
+            SwarmEvent::ConnectionClosed { connection_id, .. }
+                if authenticated == Some(connection_id) =>
+            {
+                bail!("authenticated circuit closed before ping");
+            }
             SwarmEvent::OutgoingConnectionError { error, .. } => bail!("circuit failed: {error}"),
             _ => {}
         }
     }
+    println!("PASS {path} {host} ping on authenticated circuit");
     drop(daemon.stdin.take());
     ensure!(daemon.wait().await?.success(), "shutdown failed");
     println!("PASS {path} {host} reservation, authenticated circuit and ping");
