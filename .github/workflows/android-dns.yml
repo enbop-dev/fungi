@@ -1,0 +1,80 @@
+name: Android DNS runtime (fork only)
+
+on:
+  push:
+    branches: [ci/android-dns-api35]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    if: github.repository == 'enbop-dev/fungi' && github.ref == 'refs/heads/ci/android-dns-api35'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      SOURCE_COMMIT: acb380971a1438629cc1473eb11453eef782f497
+      SOURCE_TREE: 8269fe2924392c41a5a82d32c05a4b382531f25a
+      ANDROID_NDK_VERSION: "29.0.13846066"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify pinned source and CI-only changes
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^1^{tree}')" = "$SOURCE_TREE"
+          git diff --exit-code --quiet HEAD^1 HEAD -- . \
+            ':(exclude).github/workflows/android-dns.yml' \
+            ':(exclude).github/scripts/android-dns.sh' \
+            ':(exclude).github/scripts/android_ci_probe.rs'
+          echo "source=$SOURCE_COMMIT tree=$SOURCE_TREE ci=$GITHUB_SHA"
+
+      - name: Set up KVM, Android NDK and Rust
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sdkmanager="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses)
+          "$sdkmanager" "ndk;$ANDROID_NDK_VERSION"
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Cross-compile the native CLI and Swarm probe
+        shell: bash
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:?}/ndk/$ANDROID_NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
+          export FUNGI_BUILD_COMMIT="$SOURCE_COMMIT"
+          cargo ndk -P 24 -t x86_64 build --locked -p fungi --bin fungi --no-default-features
+          install -D -m 644 .github/scripts/android_ci_probe.rs crates/swarm/examples/android_ci_probe.rs
+          cargo ndk -P 24 -t x86_64 build --locked -p fungi-swarm --example android_ci_probe
+          out=target/x86_64-linux-android/debug
+          mkdir "$RUNNER_TEMP/fungi-ci"
+          cp "$out/fungi" "$out/examples/android_ci_probe" .github/scripts/android-dns.sh "$RUNNER_TEMP/fungi-ci/"
+          sha256sum "$RUNNER_TEMP/fungi-ci/"*
+
+      - name: Exercise Android startup and loopback reservations
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
+          script: |
+            adb -e push "$RUNNER_TEMP/fungi-ci" /data/local/tmp/
+            adb -e shell 'cd /data/local/tmp/fungi-ci && chmod 700 fungi android_ci_probe && timeout 240 sh android-dns.sh' "$SOURCE_COMMIT"
