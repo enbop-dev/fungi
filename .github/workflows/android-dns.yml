@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
+      PREVIOUS_CI: cbf3067553ddd312cf3604942ee8d70ff909f72b
+      SOURCE_COMMIT: 779b4c3be1380667182a7ead99242794cfe903e4
       SOURCE_BASE: acb380971a1438629cc1473eb11453eef782f497
       SOURCE_MESSAGE_SHA256: f3a15cc47359c7d88f6e904c748e4a10cacb821b4c13a0edec22f652cf010aa4
       SOURCE_TREE: 7fd775df0720ebde2f0aa6026c6b93f1d85704ec
@@ -23,22 +25,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
 
       - name: Verify pinned source and CI-only changes
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # GitHub can assign new author and committer metadata to the reviewed source.
-          SOURCE_COMMIT=$(git rev-parse HEAD^1)
-          test "$(git show -s --format=%P HEAD)" = "$SOURCE_COMMIT"
+          test "$(git show -s --format=%P HEAD)" = "$PREVIOUS_CI"
+          test "$(git show -s --format=%P "$PREVIOUS_CI")" = "$SOURCE_COMMIT"
+          git diff --exit-code --quiet "$PREVIOUS_CI" HEAD -- . ':(exclude).github/workflows/android-dns.yml'
           test "$(git show -s --format=%P "$SOURCE_COMMIT")" = "$SOURCE_BASE"
           message=$(git show -s --format=%B "$SOURCE_COMMIT")
           test "$(printf '%s\n' "$message" | sha256sum | cut -d' ' -f1)" = "$SOURCE_MESSAGE_SHA256"
-          echo "SOURCE_COMMIT=$SOURCE_COMMIT" >> "$GITHUB_ENV"
-          test "$(git rev-parse 'HEAD^1^{tree}')" = "$SOURCE_TREE"
-          git diff --exit-code --quiet HEAD^1 HEAD -- . \
+          test "$(git rev-parse "$SOURCE_COMMIT^{tree}")" = "$SOURCE_TREE"
+          git diff --exit-code --quiet "$SOURCE_COMMIT" HEAD -- . \
             ':(exclude).github/workflows/android-dns.yml' \
             ':(exclude).github/scripts/android-dns.sh' \
             ':(exclude).github/scripts/android_ci_probe.rs'
@@ -67,14 +68,26 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:?}/ndk/$ANDROID_NDK_VERSION"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
           export FUNGI_BUILD_COMMIT="$SOURCE_COMMIT"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/android-target"
+          export CARGO_BUILD_BUILD_DIR="$RUNNER_TEMP/android-build"
           cargo ndk -P 24 -t x86_64 build --locked -p fungi --bin fungi --no-default-features
           install -D -m 644 .github/scripts/android_ci_probe.rs crates/swarm/examples/android_ci_probe.rs
           cargo ndk -P 24 -t x86_64 build --locked -p fungi-swarm --example android_ci_probe
-          out=target/x86_64-linux-android/debug
           cargo ndk -P 24 -t x86_64 test --locked -p fungi-swarm -p fungi-daemon --lib --no-run
+          dirs=$(cargo metadata --no-deps --locked --format-version 1)
+          out=$(jq -er .target_directory <<< "$dirs")/x86_64-linux-android/debug
+          build=$(jq -er .build_directory <<< "$dirs")/x86_64-linux-android/debug
           mkdir "$RUNNER_TEMP/fungi-ci"
+          shopt -s nullglob
           for crate in swarm daemon; do
-            mapfile -t tests < <(find "$out/deps" -type f -name "fungi_${crate}-*" -executable)
+            # cargo-ndk consumes Cargo's artifact JSON. Check both per-unit and legacy layouts.
+            tests=()
+            for path in "$build/build/fungi-$crate"/*/out/"fungi_$crate"-* "$build/deps/fungi_$crate"-*; do
+              if [[ -f "$path" && -x "$path" && ! -L "$path" && ${path##*/} =~ ^fungi_${crate}-[0-9a-f]+$ ]]; then
+                tests+=("$path")
+              fi
+            done
+            echo "Found ${#tests[@]} test executables for fungi-$crate under $build"
             test "${#tests[@]}" = 1
             cp "${tests[0]}" "$RUNNER_TEMP/fungi-ci/$crate-tests"
           done
