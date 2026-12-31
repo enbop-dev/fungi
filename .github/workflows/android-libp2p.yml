@@ -1,0 +1,147 @@
+name: Android native DNS runtime (fork only)
+
+on:
+  push:
+    branches: [ci/android-native-dns-api35]
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    if: github.repository == 'enbop-dev/fungi' && github.ref == 'refs/heads/ci/android-native-dns-api35'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      SOURCE_BASE: 779b4c3be1380667182a7ead99242794cfe903e4
+      SOURCE_TREE: e953c19b2aa17b6db1da8d617a816ce9736028fe
+      SOURCE_MESSAGE_SHA256: 177f67160c4d5e5ec484fe103a08704def227ae88a88690a1b290ff683e23b49
+      ANDROID_NDK_VERSION: "29.0.13846066"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify product ancestry, content and CI scope
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          SOURCE_COMMIT=$(git rev-parse HEAD^)
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_COMMIT"
+          test "$(git show -s --format=%P "$SOURCE_COMMIT")" = "$SOURCE_BASE"
+          test "$(git rev-parse "$SOURCE_COMMIT^{tree}")" = "$SOURCE_TREE"
+          git diff --exit-code --quiet "$SOURCE_BASE" "$SOURCE_COMMIT" -- . \
+            ':(exclude)crates/swarm/src/libp2p/dns.rs' \
+            ':(exclude)crates/swarm/src/libp2p/dns/android.rs'
+          message=$(git show -s --format=%B "$SOURCE_COMMIT")
+          test "$(printf '%s\n' "$message" | sha256sum | cut -d' ' -f1)" = "$SOURCE_MESSAGE_SHA256"
+          git diff --exit-code --quiet "$SOURCE_COMMIT" HEAD -- . \
+            ':(exclude).github/workflows/android-libp2p.yml' \
+            ':(exclude).github/android-libp2p/AndroidManifest.xml' \
+            ':(exclude).github/android-libp2p/Smoke.java' \
+            ':(exclude).github/android-libp2p/android_ci_probe.rs' \
+            ':(exclude).github/android-libp2p/dns_smoke.rs' \
+            ':(exclude).github/android-libp2p/native.sh' \
+            ':(exclude).github/android-libp2p/package.sh' \
+            ':(exclude).github/android-libp2p/run.sh' \
+            ':(exclude).github/android-libp2p/zone.py'
+          echo "SOURCE_COMMIT=$SOURCE_COMMIT" >> "$GITHUB_ENV"
+          echo "source=$SOURCE_COMMIT tree=$SOURCE_TREE ci=$GITHUB_SHA"
+
+      - name: Set up KVM, Android NDK and Rust
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sdkmanager="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses)
+          "$sdkmanager" "ndk;$ANDROID_NDK_VERSION" "platforms;android-35" "build-tools;35.0.1"
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build previous and current native executables
+        shell: bash
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:?}/ndk/$ANDROID_NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME" ANDROID_NDK="$ANDROID_NDK_HOME"
+          export FUNGI_BUILD_COMMIT="$SOURCE_COMMIT"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/android-target"
+          export CARGO_BUILD_BUILD_DIR="$RUNNER_TEMP/android-build"
+          cargo tree --locked -p fungi --no-default-features --target x86_64-linux-android --prefix none > "$RUNNER_TEMP/deps"
+          for dep in 'libp2p v0.56.0' 'libp2p-dns v0.44.0' 'hickory-resolver v0.25.2' 'libp2p-relay v0.21.1'; do
+            grep -Fx "$dep" "$RUNNER_TEMP/deps"
+          done
+          install -D -m 644 .github/android-libp2p/dns_smoke.rs fungi/examples/dns_smoke.rs
+          cargo ndk -P 24 -t x86_64 build --locked -p fungi --bin fungi --example dns_smoke --no-default-features
+          install -D -m 644 .github/android-libp2p/android_ci_probe.rs crates/swarm/examples/android_ci_probe.rs
+          cargo ndk -P 24 -t x86_64 build --locked -p fungi-swarm --example android_ci_probe
+          cargo ndk -P 24 -t x86_64 test --locked -p fungi-swarm -p fungi-daemon --lib --no-run
+          dirs=$(cargo metadata --no-deps --locked --format-version 1)
+          out=$(jq -er .target_directory <<< "$dirs")/x86_64-linux-android/debug
+          build=$(jq -er .build_directory <<< "$dirs")/x86_64-linux-android/debug
+          mkdir "$RUNNER_TEMP/fungi-ci"
+          shopt -s nullglob
+          for crate in swarm daemon; do
+            # cargo-ndk consumes Cargo's artifact JSON. Check both per-unit and legacy layouts.
+            tests=()
+            for path in "$build/build/fungi-$crate"/*/out/"fungi_$crate"-* "$build/deps/fungi_$crate"-*; do
+              if [[ -f "$path" && -x "$path" && ! -L "$path" && ${path##*/} =~ ^fungi_${crate}-[0-9a-f]+$ ]]; then
+                tests+=("$path")
+              fi
+            done
+            echo "Found ${#tests[@]} test executables for fungi-$crate under $build"
+            test "${#tests[@]}" = 1
+            cp "${tests[0]}" "$RUNNER_TEMP/fungi-ci/$crate-tests"
+          done
+          cp "$out/fungi" "$out/examples/"{android_ci_probe,dns_smoke} .github/android-libp2p/native.sh "$RUNNER_TEMP/fungi-ci/"
+          mkdir "$RUNNER_TEMP/legacy"
+          git archive "$SOURCE_BASE" | tar -x -C "$RUNNER_TEMP/legacy"
+          (
+            cd "$RUNNER_TEMP/legacy"
+            export FUNGI_BUILD_COMMIT="$SOURCE_BASE"
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/old-target"
+            export CARGO_BUILD_BUILD_DIR="$RUNNER_TEMP/old-build"
+            cargo ndk -P 24 -t x86_64 build --locked -p fungi --bin fungi --no-default-features
+            cp "$CARGO_TARGET_DIR/x86_64-linux-android/debug/fungi" "$RUNNER_TEMP/fungi-ci/legacy"
+          )
+          sha256sum "$RUNNER_TEMP/fungi-ci/"*
+          mkdir "$RUNNER_TEMP/app"
+          bash .github/android-libp2p/package.sh "$out" "$RUNNER_TEMP/app"
+
+      - name: Serve only local test records to the emulator
+        shell: bash
+        run: |
+          # Bind the runner loopback port as the runner UID with only the low-port capability.
+          sudo -n setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs \
+            /usr/bin/python3 -I -u .github/android-libp2p/zone.py "$RUNNER_TEMP/dns-stop" \
+            < /dev/null > "$RUNNER_TEMP/dns.log" 2>&1 &
+          for _ in {1..10}; do
+            if grep -Fxq READY "$RUNNER_TEMP/dns.log"; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Run native CLI and app instrumentation on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics -dns-server 127.0.0.1
+          script: bash .github/android-libp2p/run.sh
+
+      - name: Stop the loopback DNS fixture
+        if: always()
+        shell: bash
+        run: touch "$RUNNER_TEMP/dns-stop"
