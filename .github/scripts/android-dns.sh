@@ -97,6 +97,12 @@ start_relay() {
     echo "$peer" | grep -Eq '^[[:alnum:]]{40,64}$'
 }
 
+# Android mksh uses 32-bit integers. Check strict ordering of epoch milliseconds
+# with numeric sort, which can compare the full timestamps.
+newer_ms() {
+    [ -n "$1" ] && [ "$1" != "$2" ] && printf '%s\n' "$2" "$1" | sort -nc
+}
+
 # One transport per case. A live carrier alone does not prove a reservation.
 wait_reservation() {
     for _ in $(seq 1 45); do
@@ -108,7 +114,7 @@ wait_reservation() {
             grep -Eq "peer_id=$peer direct_conn=[0-9]+ .*accepted_at=[1-9][0-9]* established_at=[1-9][0-9]* " "$dir/status"; then
             conn=$(sed -n 's/.* direct_conn=\([0-9]*\) .*/\1/p' "$dir/status")
             accepted=$(sed -n 's/.* accepted_at=\([0-9]*\) .*/\1/p' "$dir/status")
-            if [ -n "$conn" ] && [ "$conn" != "$2" ] && [ "$accepted" -gt "$3" ]; then
+            if [ -n "$conn" ] && [ "$conn" != "$2" ] && newer_ms "$accepted" "$3"; then
                 echo "PASS $1 loopback reservation accepted and established"
                 return
             fi

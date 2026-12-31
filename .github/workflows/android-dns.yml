@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     env:
-      PREVIOUS_CI: cbf3067553ddd312cf3604942ee8d70ff909f72b
+      PREVIOUS_CI: ba93e6bb0a0ec40ca0a2ae07f271997a9623ec4d
+      INITIAL_CI: cbf3067553ddd312cf3604942ee8d70ff909f72b
       SOURCE_COMMIT: 779b4c3be1380667182a7ead99242794cfe903e4
       SOURCE_BASE: acb380971a1438629cc1473eb11453eef782f497
       SOURCE_MESSAGE_SHA256: f3a15cc47359c7d88f6e904c748e4a10cacb821b4c13a0edec22f652cf010aa4
@@ -25,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
 
       - name: Verify pinned source and CI-only changes
@@ -33,8 +34,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$PREVIOUS_CI"
-          test "$(git show -s --format=%P "$PREVIOUS_CI")" = "$SOURCE_COMMIT"
-          git diff --exit-code --quiet "$PREVIOUS_CI" HEAD -- . ':(exclude).github/workflows/android-dns.yml'
+          test "$(git show -s --format=%P "$PREVIOUS_CI")" = "$INITIAL_CI"
+          test "$(git show -s --format=%P "$INITIAL_CI")" = "$SOURCE_COMMIT"
+          git diff --exit-code --quiet "$PREVIOUS_CI" HEAD -- . \
+            ':(exclude).github/workflows/android-dns.yml' \
+            ':(exclude).github/scripts/android-dns.sh'
           test "$(git show -s --format=%P "$SOURCE_COMMIT")" = "$SOURCE_BASE"
           message=$(git show -s --format=%B "$SOURCE_COMMIT")
           test "$(printf '%s\n' "$message" | sha256sum | cut -d' ' -f1)" = "$SOURCE_MESSAGE_SHA256"
